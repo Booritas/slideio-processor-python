@@ -41,20 +41,20 @@ The parameters in pixels follow from the slide's pixel size and three sizes in m
 the typical nucleus diameter, the largest nucleus, and the smallest kept. segment.watershed
 refuses, and so fails the whole run, any foreground no marker within maximumMarkerSpacingPx
 reaches, since a tile could not decide it. The chain is set up so that this does not happen
-on nuclei (see nuclei_parameters): the opening removes what would get no marker, and the
-spacing covers the largest nucleus, so a clump of touching nuclei, each with its own peak,
-is split rather than refused.
+(see nuclei_parameters): the opening removes what would get no marker, and
+pixel.remove_large_objects removes, before the distance transform, every connected area
+wider or taller than the spacing, so whatever reaches the watershed is within it.
 
-A stained area larger than --max-nucleus-size-um that is not a clump of nuclei (a fold, a
-keratin band, a dark artefact) is another matter. In brightfield mode
-pixel.remove_large_objects removes every connected stained area wider or taller than that
-before the distance transform. Such an area is removed whole, with any nucleus touching it,
-even at a corner, and so is a clump of touching nuclei wider than that: if the threshold is
-far too low, nuclei merge into large areas and disappear rather than failing the run.
-Compare the nucleus count on an overlay when changing it. --keep-large-areas leaves the step
-out. Fluorescence mode leaves it out, since there packed nuclei often touch: a large bright
-area there fails the run, and the message names a pixel in it; look at it, then exclude it
-with --roi or raise --max-nucleus-size-um.
+The spacing differs by mode. In brightfield mode it is --max-nucleus-size-um, so a stained
+area that is not a nucleus (a fold, a keratin band, a dark artefact) is removed, and so is
+a clump of touching nuclei that wide. Such an area is removed whole, with any nucleus
+touching it, even at a corner: if the threshold is far too low, nuclei merge into large
+areas and disappear rather than failing the run. Compare the nucleus count on an overlay
+when changing it. --keep-large-areas leaves the step out, and such an area then fails the
+run. In fluorescence mode packed nuclei often touch, so the spacing is CLUMP_FACTOR (3)
+times --max-nucleus-size-um: a clump up to that wide is split at its peaks, and only a
+larger bright area (a fold, a long strand) is removed. A smaller non-nucleus object, a short
+strand along the tissue edge for one, is kept and segmented as an object.
 
 --mode picks brightfield or fluorescence, by default from the channel count as in
 tissue_detection.py: 3 channels are brightfield, any other count fluorescence (a 3-channel
@@ -175,10 +175,19 @@ def tissue_stage(level, mode, minimum_area_px):
     return StageDefinition(TISSUE, spec, writes_layers=(TISSUE,))
 
 
-def nuclei_parameters(pixel_um, args):
+# Fluorescence: the widest clump of touching nuclei kept, in largest-nucleus sizes.
+CLUMP_FACTOR = 3
+
+
+def nuclei_parameters(pixel_um, args, mode="brightfield"):
     """The chain's pixel parameters, from the sizes in micrometres."""
     radius = max(2.0, args.nucleus_diameter_um / pixel_um / 2)
     largest = max(2 * radius, args.max_nucleus_size_um / pixel_um)
+    # The largest object the watershed is handed. Brightfield removes everything wider than
+    # one nucleus. Fluorescence keeps clumps of touching nuclei, each split at its own peaks,
+    # up to CLUMP_FACTOR nuclei wide, and removes larger areas: a strand or fold that wide
+    # has no peak per nucleus, and one marker could not reach all of it.
+    spacing = largest * CLUMP_FACTOR if mode == "fluorescence" else largest
     # Two peaks closer than this are one nucleus.
     marker_distance = max(1, int(0.6 * radius))
     # A peak below this is a ragged edge or a thin bridge, not a nucleus.
@@ -193,14 +202,17 @@ def nuclei_parameters(pixel_um, args):
         "distance_cap": math.ceil(largest / 2) + 1,
         "marker_distance": marker_distance,
         "marker_floor": marker_floor,
-        # At least the largest width or height of a nucleus, which its one marker must reach.
-        "spacing": math.ceil(largest),
+        # The adaptive threshold's window: the largest nucleus.
+        "window": math.ceil(largest),
+        # At least the largest width or height of an object that reaches the watershed,
+        # which a marker must reach; remove_large_objects removes anything larger.
+        "spacing": math.ceil(spacing),
         "minimum_area": max(0, round(args.min_area_um2 / (pixel_um * pixel_um))),
     }
 
 
 def nuclei_stage(roi, pixel_um, args, mode, channel=None, offset=None):
-    p = nuclei_parameters(pixel_um, args)
+    p = nuclei_parameters(pixel_um, args, mode)
     side = 2 * p["opening_radius"] + 1
     if mode == "fluorescence":
         spec = (PipelineSpec(channels=[channel], analysis_level=0, roi=roi)
@@ -212,7 +224,7 @@ def nuclei_stage(roi, pixel_um, args, mode, channel=None, offset=None):
             # brighter than its surroundings. The window spans the largest nucleus (the
             # operation takes at most 1025).
             spec = spec.add("pixel.threshold_adaptive", method="Mean",
-                            blockSize=min(p["spacing"] | 1, 1025), offset=-offset, direction="Above")
+                            blockSize=min(p["window"] | 1, 1025), offset=-offset, direction="Above")
     else:
         spec = (PipelineSpec(analysis_level=0, roi=roi)
                 # Two planes, hematoxylin then eosin; the chain carries both, and watershed
@@ -224,11 +236,12 @@ def nuclei_stage(roi, pixel_um, args, mode, channel=None, offset=None):
             .add("pixel.fill_holes", maximumHoleSizePx=p["hole_size"])
             .add("pixel.morph_open", shape="Ellipse", elementWidth=side, elementHeight=side,
                  iterations=1))
-    if mode == "brightfield" and args.large_areas != "keep":
-        # A stained area wider or taller than the largest nucleus (a fold, a keratin band)
-        # would get one marker it cannot be covered by, and fail the run; removing it keeps
-        # every remaining object within the watershed's marker spacing. It also removes a
-        # clump of touching nuclei that wide, which is why fluorescence leaves it out.
+    if mode == "fluorescence" or args.large_areas != "keep":
+        # An area wider or taller than the spacing (a fold, a keratin band, a bright strand)
+        # would get markers that cannot cover it, and fail the run; removing it keeps every
+        # remaining object within the watershed's marker spacing. In brightfield that is one
+        # nucleus wide, so it also removes clumps of touching nuclei; fluorescence spaces
+        # wider, so clumps up to CLUMP_FACTOR nuclei wide are kept and split.
         spec = spec.add("pixel.remove_large_objects", maximumObjectSizePx=p["spacing"])
     spec = (spec
             .add("pixel.distance_transform", maximumDistancePx=p["distance_cap"])
@@ -305,8 +318,8 @@ def main(argv=None):
                              "(default %(default)s um)")
     parser.add_argument("--max-nucleus-size-um", type=float, default=15.0,
                         help="largest width or height of a nucleus; a larger stained area is "
-                             "removed in brightfield mode and fails the run in fluorescence "
-                             "mode (default %(default)s um)")
+                             "removed in brightfield mode; fluorescence mode keeps clumps up to "
+                             "3 times this and removes larger areas (default %(default)s um)")
     large = parser.add_mutually_exclusive_group()
     large.add_argument("--remove-large-areas", dest="large_areas", action="store_const",
                        const="remove",
