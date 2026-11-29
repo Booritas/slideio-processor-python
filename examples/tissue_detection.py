@@ -26,6 +26,21 @@ The triangle cut-off needs 8- or 16-bit pixels, so a Float32 scene needs
 pixels at the analysis level, and returns each connected region as an object with `area`
 and `perimeter` in level-0 pixels.
 
+The outlines are traced along pixel edges, a staircase with one-pixel steps at the
+analysis level, and every speck of glass inside the tissue is a hole. Two options shrink
+them, which keeps the GeoJSON small for a viewer and makes later stages restricted to the
+tissue cheaper; both are off by default:
+
+  --simplify-tolerance   simplifies every outline with a topology-preserving
+                         Douglas-Peucker to this tolerance, in analysis-level pixels
+                         (0 to 64); 1 removes the staircase. Each region keeps its id and
+                         stays a valid polygon; area and perimeter describe the simplified
+                         outline. Neighbouring regions may overlap by up to the tolerance.
+  --min-hole-area-um2    removes holes smaller than this, in square micrometres. It is
+                         also a minimum region area: every region smaller than it is
+                         dropped as well, which removes the islands of tissue that sat in
+                         the removed holes. Needs the slide's pixel size.
+
 Example:
     python tissue_detection.py slide.svs --workspace ws --out out --overlay
     python tissue_detection.py fluorescence.qptiff --workspace ws --out out --overlay
@@ -82,9 +97,15 @@ def pixel_size_um(scene):
     return width_m * 1e6 if width_m > 0 else None
 
 
-def tissue_stage(level, mode, saturation, intensity_threshold, closing_radius, minimum_area_px):
+def tissue_stage(level, mode, saturation, intensity_threshold, closing_radius, minimum_area_px,
+                 simplify_tolerance=0.0, minimum_hole_area_px=0):
     parameters = {"closingRadiusPx": closing_radius,         # analysis-level pixels
                   "minimumRegionAreaPx": minimum_area_px}    # square level-0 pixels
+    # Passed only when set, so a stage without them is the same stage as before they existed.
+    if simplify_tolerance > 0:
+        parameters["simplifyTolerancePx"] = simplify_tolerance   # analysis-level pixels
+    if minimum_hole_area_px > 0:
+        parameters["minimumHoleAreaPx"] = minimum_hole_area_px   # square level-0 pixels
     if mode == "fluorescence":
         parameters["mode"] = "Fluorescence"
         if intensity_threshold is not None:
@@ -95,6 +116,21 @@ def tissue_stage(level, mode, saturation, intensity_threshold, closing_radius, m
         parameters["saturationThreshold"] = saturation
     spec = PipelineSpec(analysis_level=level).add("segment.tissue_detect", **parameters)
     return StageDefinition(STAGE, spec, writes_layers=(LAYER,))
+
+
+def geojson_vertex_count(path):
+    """The number of ring vertices in a GeoJSON export, closing vertices not counted: what a
+    viewer has to draw, and what --simplify-tolerance and --min-hole-area-um2 reduce."""
+    import json
+
+    with open(path, encoding="utf-8") as f:
+        features = json.load(f)["features"]
+    count = 0
+    for feature in features:
+        geometry = feature["geometry"]
+        polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+        count += sum(len(ring) - 1 for polygon in polygons for ring in polygon)
+    return count
 
 
 def print_progress(name, fraction, done, total):
@@ -161,6 +197,12 @@ def main(argv=None):
     parser.add_argument("--min-area-mm2", type=float, default=0.05,
                         help="drop regions smaller than this, in mm^2 (default 0.05); "
                              "needs the slide's pixel size, else no regions are dropped")
+    parser.add_argument("--simplify-tolerance", type=float, default=0.0,
+                        help="simplify the outlines to this tolerance in analysis-level pixels, "
+                             "0 to 64; 1 removes the pixel staircase (default 0: off)")
+    parser.add_argument("--min-hole-area-um2", type=float, default=0.0,
+                        help="remove holes smaller than this, in um^2; also drops every region "
+                             "smaller than it (default 0: off); needs the slide's pixel size")
     parser.add_argument("--slide-id", default="",
                         help="id written in the exports (default none); not patient-identifying")
     parser.add_argument("--overlay", action="store_true", help="write tissue_overlay.png (needs Pillow)")
@@ -178,13 +220,18 @@ def main(argv=None):
     level = args.level if args.level is not None else choose_level(scene, args.downsample)
     pixel_um = pixel_size_um(scene)
     minimum_area_px = 0
+    minimum_hole_area_px = 0
     if pixel_um is not None:
         minimum_area_px = int(args.min_area_mm2 * 1e6 / (pixel_um * pixel_um))
+        minimum_hole_area_px = int(args.min_hole_area_um2 / (pixel_um * pixel_um))
     else:
         print("the slide reports no pixel size: --min-area-mm2 is ignored", file=sys.stderr)
+        if args.min_hole_area_um2 > 0:
+            print("the slide reports no pixel size: --min-hole-area-um2 is ignored", file=sys.stderr)
 
     definition = tissue_stage(level, mode, args.saturation, args.intensity_threshold,
-                             args.closing_radius, minimum_area_px)
+                             args.closing_radius, minimum_area_px,
+                             args.simplify_tolerance, minimum_hole_area_px)
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
         ws = Workspace.open(args.workspace, slide=scene, scene=args.scene)
     else:
@@ -226,6 +273,8 @@ def main(argv=None):
                     .add_export(ExportSpec.geojson("tissue.geojson", LAYER))
                     .add_export(ExportSpec.csv("tissue.csv", LAYER)).to_json())
         print(f"wrote {args.out}/tissue.geojson, tissue.csv, tissue_pipeline.json")
+        print(f"{geojson_vertex_count(os.path.join(args.out, 'tissue.geojson')):,} outline vertices "
+              f"in tissue.geojson")
 
     if args.overlay:
         save_overlay(scene, os.path.join(args.out, "tissue.geojson"),

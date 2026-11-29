@@ -48,6 +48,9 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   the built-in `segment.tissue_detect` at a coarse pyramid level, for brightfield (RGB) and
   fluorescence (any channel count) slides; `--mode` picks one, by default from the channel
   count, so a 3-channel fluorescence slide needs `--mode fluorescence`.
+  `--simplify-tolerance` (analysis-level pixels; 1 removes the pixel staircase) and
+  `--min-hole-area-um2` shrink the outlines for a viewer and for later stages restricted to
+  the tissue; the hole bound also drops every region smaller than it.
   `python tissue_detection.py slide.svs --workspace ws --out out --overlay`
 - [`nucleus_segmentation.py`](examples/nucleus_segmentation.py): nuclei of an H&E or a
   fluorescence slide at full resolution, restricted to the tissue, from built-in operations
