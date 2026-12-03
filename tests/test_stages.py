@@ -227,3 +227,23 @@ def test_bad_definition_types(blob_slide, tmp_path):
             ws.declare_stage("nuclei")
     with pytest.raises(TypeError):
         StageDefinition("s", "not a spec")
+
+
+@pytest.mark.parametrize("name, parameters", [
+    ("pixel.threshold_multi_otsu", {"classes": 2, "cut": 1, "direction": "Below"}),
+    ("pixel.threshold_multi_otsu", {"classes": 3, "cut": 1, "direction": "Below"}),
+    ("pixel.threshold_percentile", {"percentile": 10.0, "direction": "Below"}),
+])
+def test_histogram_threshold_operations_run(blob_slide, tmp_path, name, parameters):
+    spec = (PipelineSpec()
+            .add("pixel.colour_convert", **{"from": "Rgb", "to": "Grey"})
+            # colour_convert yields Float32, which the histogram operations bin only over a
+            # given range; the image is 8-bit, so 0..255 with the default 256 bins.
+            .add(name, histogramMinimum=0.0, histogramMaximum=255.0, **parameters)
+            .add("segment.connected_components"))
+    assert PipelineSpec.from_json(spec.to_json()) == spec
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("nuclei")
+        ws.declare_stage(StageDefinition("nuclei", spec, writes_layers=("nuclei",)))
+        ws.run_stage("nuclei")
+        assert ws.count(layer="nuclei") == 9
