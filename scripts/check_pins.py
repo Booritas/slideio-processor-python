@@ -7,7 +7,9 @@ nested submodule's slideio_def.hpp, the version the native module is compiled ag
 X.Y.Z, folder X.Y.Z/<platform>/. That branch must exist and its last commit must be no older
 than the nested submodule extern/slideio-processor/extern/slideio commit: wheels published
 before that commit were built from older sources than the ones the native module is compiled
-against. The repository is public; the GitHub API call needs no token.
+against. The repository is public, so the GitHub API call needs no token; when GITHUB_TOKEN
+is set (as in CI) it is sent, because unauthenticated calls from shared runner addresses hit
+GitHub's rate limit.
 
 Exit code 0 when everything matches, 1 on a mismatch (both values are printed).
 """
@@ -62,8 +64,12 @@ def dist_is_current(dist_time: str, nested_time: str) -> bool:
 
 def _dist_commit_time(version):
     """The committer time of branch <version> of slideio-dist, or "" if there is no such branch."""
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(f"https://api.github.com/repos/{DIST_REPOSITORY}/commits/{version}",
-                                     headers={"Accept": "application/vnd.github+json"})
+                                     headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)["commit"]["committer"]["date"]

@@ -98,6 +98,8 @@ jobs:
           python -m pytest "$GITHUB_WORKSPACE/tests" -v
 
       - name: Check the pins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/check_pins.py --online
 
   manylinux:
@@ -119,9 +121,14 @@ jobs:
       # and gets its own conan and distro (the warmed cache in /root/.conan2 is shared).
       # safe.directory: the checkout is owned by the runner user, the container runs as root,
       # and git refuses to touch a repository it does not own.
+      # GITHUB_TOKEN: check_pins --online authenticates its GitHub API call; without a token
+      # shared runner addresses hit the API's rate limit (HTTP 403).
       - name: Build and test in the manylinux image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           docker run --rm \
+            -e GITHUB_TOKEN \
             -v "${{ github.workspace }}:/src" \
             -w /src \
             booritas/slideio-manylinux_2_28_x86_64:2.10.0 \
@@ -214,4 +221,6 @@ jobs:
           python -m pytest "$GITHUB_WORKSPACE/tests" -v
 
       - name: Check the pins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/check_pins.py --online
