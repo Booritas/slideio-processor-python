@@ -131,10 +131,16 @@ def coarse_level(scene, target_downsample):
     return chosen
 
 
+# A level-0 microscopy pixel is well below this. A plain TIFF without a real pixel size often
+# carries the 72 or 96 dpi default, which reads as 353 or 265 um.
+MAX_PIXEL_UM = 20.0
+
+
 def pixel_size_um(scene):
-    """The level-0 pixel width in micrometres, or None when the slide does not report it."""
-    width_m = scene.resolution[0]
-    return width_m * 1e6 if width_m > 0 else None
+    """The level-0 pixel width in micrometres, or None when the slide does not report a
+    plausible one."""
+    width_um = scene.resolution[0] * 1e6
+    return width_um if 0 < width_um <= MAX_PIXEL_UM else None
 
 
 def parse_roi(text):
@@ -296,6 +302,10 @@ def main(argv=None):
                         help="workspace directory; created when missing, reused when it exists")
     parser.add_argument("--out", required=True, help="output directory")
     parser.add_argument("--roi", help="x,y,width,height in level-0 pixels (default: all the tissue)")
+    parser.add_argument("--pixel-size-um", type=float,
+                        help="level-0 pixel width in micrometres (default: the slide's, or "
+                             f"{ASSUMED_PIXEL_UM} when it reports none or one above "
+                             f"{MAX_PIXEL_UM:g} um)")
     parser.add_argument("--mode", choices=("brightfield", "fluorescence"),
                         help="brightfield (H&E) or fluorescence (default: fluorescence when the "
                              "scene does not have 3 channels, else brightfield)")
@@ -368,10 +378,18 @@ def main(argv=None):
     if args.overlay and roi is None:
         raise SystemExit("--overlay needs --roi: a whole-slide overlay of every nucleus is not readable")
 
-    pixel_um = pixel_size_um(scene)
-    if pixel_um is None:
-        print(f"the slide reports no pixel size: assuming {ASSUMED_PIXEL_UM} um", file=sys.stderr)
-        pixel_um = ASSUMED_PIXEL_UM
+    if args.pixel_size_um is not None:
+        if args.pixel_size_um <= 0:
+            raise SystemExit(f"--pixel-size-um must be positive, got {args.pixel_size_um}")
+        pixel_um = args.pixel_size_um
+    else:
+        pixel_um = pixel_size_um(scene)
+        if pixel_um is None:
+            reported = scene.resolution[0] * 1e6
+            what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
+            print(f"the slide reports {what}: assuming {ASSUMED_PIXEL_UM} um; "
+                  f"pass --pixel-size-um to set it", file=sys.stderr)
+            pixel_um = ASSUMED_PIXEL_UM
 
     tissue_minimum_px = int(0.05 * 1e6 / (pixel_um * pixel_um))     # 0.05 mm^2
     definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum_px),

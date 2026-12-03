@@ -91,10 +91,16 @@ def choose_level(scene, target_downsample):
     return chosen
 
 
+# A level-0 microscopy pixel is well below this. A plain TIFF without a real pixel size often
+# carries the 72 or 96 dpi default, which reads as 353 or 265 um.
+MAX_PIXEL_UM = 20.0
+
+
 def pixel_size_um(scene):
-    """The level-0 pixel width in micrometres, or None when the slide does not report it."""
-    width_m = scene.resolution[0]
-    return width_m * 1e6 if width_m > 0 else None
+    """The level-0 pixel width in micrometres, or None when the slide does not report a
+    plausible one."""
+    width_um = scene.resolution[0] * 1e6
+    return width_um if 0 < width_um <= MAX_PIXEL_UM else None
 
 
 def tissue_stage(level, mode, saturation, intensity_threshold, closing_radius, minimum_area_px,
@@ -181,6 +187,9 @@ def main(argv=None):
     parser.add_argument("--downsample", type=float, default=32.0,
                         help="target downsample of the analysis level (default 32)")
     parser.add_argument("--level", type=int, help="analysis level; overrides --downsample")
+    parser.add_argument("--pixel-size-um", type=float,
+                        help="level-0 pixel width in micrometres (default: the slide's; one "
+                             f"above {MAX_PIXEL_UM:g} um counts as none)")
     parser.add_argument("--saturation", type=float, default=0.07,
                         help="brightfield only: saturation threshold from 0 to 1 (default 0.07); "
                              "ignored in fluorescence mode")
@@ -218,16 +227,24 @@ def main(argv=None):
     print(f"mode: {mode}", flush=True)
 
     level = args.level if args.level is not None else choose_level(scene, args.downsample)
-    pixel_um = pixel_size_um(scene)
+    if args.pixel_size_um is not None:
+        if args.pixel_size_um <= 0:
+            raise SystemExit(f"--pixel-size-um must be positive, got {args.pixel_size_um}")
+        pixel_um = args.pixel_size_um
+    else:
+        pixel_um = pixel_size_um(scene)
     minimum_area_px = 0
     minimum_hole_area_px = 0
     if pixel_um is not None:
         minimum_area_px = int(args.min_area_mm2 * 1e6 / (pixel_um * pixel_um))
         minimum_hole_area_px = int(args.min_hole_area_um2 / (pixel_um * pixel_um))
     else:
-        print("the slide reports no pixel size: --min-area-mm2 is ignored", file=sys.stderr)
+        reported = scene.resolution[0] * 1e6
+        what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
+        print(f"the slide reports {what}: --min-area-mm2 is ignored; pass --pixel-size-um "
+              f"to set it", file=sys.stderr)
         if args.min_hole_area_um2 > 0:
-            print("the slide reports no pixel size: --min-hole-area-um2 is ignored", file=sys.stderr)
+            print(f"the slide reports {what}: --min-hole-area-um2 is ignored", file=sys.stderr)
 
     definition = tissue_stage(level, mode, args.saturation, args.intensity_threshold,
                              args.closing_radius, minimum_area_px,
