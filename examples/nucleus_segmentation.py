@@ -7,12 +7,12 @@ Runs two stages in one workspace, both from the library's built-in operations:
            brightfield (H&E):
              pixel.stain_deconvolution   hematoxylin and eosin amounts (Ruifrok and Johnston)
              pixel.gaussian_blur         light smoothing
-             pixel.threshold_fixed       hematoxylin above --hematoxylin-threshold is nucleus
+             pixel.threshold_*           the nucleus threshold, by --threshold-method (below)
            fluorescence (the nuclear channel alone, DAPI or Hoechst):
              pixel.gaussian_blur         light smoothing
              pixel.threshold_adaptive    brighter than the mean of its neighbourhood by
-                                         --nuclear-offset (pixel.threshold_fixed with
-                                         --nuclear-threshold)
+                                         --nuclear-offset (the default; --threshold-method
+                                         picks another)
            then, either way:
              pixel.fill_holes            pale nuclear centres filled
              pixel.morph_open            specks, thin lines and spurs removed
@@ -60,19 +60,44 @@ strand along the tissue edge for one, is kept and segmented as an object.
 tissue_detection.py: 3 channels are brightfield, any other count fluorescence (a 3-channel
 fluorescence slide needs --mode fluorescence). In fluorescence mode the nuclei come from one
 channel, --nuclear-channel (an index or a channel name; by default the channel named DAPI or
-Hoechst). A pixel is nucleus when it is brighter than the mean of the window around it,
-as wide as the largest nucleus, by --nuclear-offset (by default 2% of the channel type's
-range: 5 for 8-bit, 1311 for 16-bit; other types need it given). A local cut-off keeps
-packed nuclei apart: where cells crowd, the space between nuclei is often brighter than the
-nuclei of sparse tissue, so one cut-off for the whole slide fuses them into regions too large
-to split. A fixed cut-off, --nuclear-threshold in the scene's pixel units, replaces it for
-slides with even staining.
+Hoechst). The threshold is set by --threshold-method, one of five:
 
-The hematoxylin threshold is fixed, not computed per slide: Otsu over a whole slide can drop
-low on tissue with diffuse stain (smooth muscle, for one) and merge it into one region. Check
-it on an overlay of a few regions per staining batch; --hematoxylin-threshold changes it.
-Black pixels inside the slide (scanner padding) read as dense stain; the tissue restriction
-keeps the run away from them on most slides.
+  fixed        one cut-off for the slide: --threshold-value, or the mode's own spelling,
+               --hematoxylin-threshold (optical density) or --nuclear-threshold (pixel
+               units). Giving a value without a method selects fixed.
+  otsu         Otsu's cut-off over the slide's histogram (two classes).
+  multi-otsu   Otsu with --threshold-classes (default 3) classes, cut at boundary
+               --threshold-cut (default the top one, classes - 1): stroma apart from nuclei.
+  percentile   the value below which --threshold-percentile (default 75) per cent of the
+               pixels lie.
+  adaptive     brighter (fluorescence) or denser (brightfield) than the mean of the window
+               around it, as wide as the largest nucleus, by --threshold-offset (default 0.2
+               optical density in brightfield; in fluorescence --nuclear-offset, by default
+               2% of the channel type's range: 5 for 8-bit, 1311 for 16-bit). A local
+               cut-off keeps packed nuclei apart: where cells crowd, the space between nuclei
+               is often brighter than the nuclei of sparse tissue.
+
+The default is multi-otsu in brightfield and adaptive in fluorescence. The histogram methods
+(otsu, multi-otsu, percentile) count the blurred values over a fixed range: 0 to 4 optical
+density for the hematoxylin plane, 0 to the channel type's maximum (8-bit and 16-bit only)
+for fluorescence, 1024 bins.
+
+No one fixed hematoxylin value fits every slide: on the 14 MoNuSeg images (1000 x 1000 crops,
+0.25 um pixels) the best one ranges from 0.4 to 1.0, and the mean F1 against the annotations
+is 0.46 at 1.0 and about 0.1 at 0.3. Estimating it from the slide's histogram does better:
+
+  method                              mean F1   TCGA-AO-A0J2 (stroma-heavy)
+  best fixed value per image          0.844     0.80
+  percentile 75                       0.829     0.78
+  otsu, 2 classes                     0.809     0.64
+  multi-otsu, 3 classes, top cut      0.802     0.79
+  one fixed value (1.0) for all       0.455     0.80
+
+The methods fail in different places: 2-class Otsu cuts between background and stroma where
+stroma holds much stain, 3-class Otsu over-shoots on images with little stroma, and a
+percentile assumes a nuclear fraction. Check the choice on an overlay of a few regions per
+staining batch. Black pixels inside the slide (scanner padding) read as dense stain; the
+tissue restriction keeps the run away from them on most slides.
 
 A full-resolution run over a whole 40x slide reads every pixel once and takes minutes; try
 --roi on a small region first.
@@ -217,28 +242,107 @@ def nuclei_parameters(pixel_um, args, mode="brightfield"):
     }
 
 
-def nuclei_stage(roi, pixel_um, args, mode, channel=None, offset=None):
+THRESHOLD_METHODS = ("fixed", "otsu", "multi-otsu", "percentile", "adaptive")
+# The hematoxylin plane, in optical density, after the blur (which outputs Float32).
+HEMATOXYLIN_RANGE = (0.0, 4.0)
+HISTOGRAM_BINS = 1024
+DEFAULT_HEMATOXYLIN_VALUE = 0.3     # fixed, brightfield, when no value is given
+BRIGHTFIELD_ADAPTIVE_OFFSET = 0.2   # optical density
+
+
+def resolve_threshold(args, mode, dtype, pixel_um=ASSUMED_PIXEL_UM):
+    """The threshold step of the nuclei chain as (operation, parameters), from the method
+    options. dtype is the nuclear channel's data type (fluorescence); pixel_um sizes the
+    adaptive window. Refuses an inconsistent combination with SystemExit."""
+    own = "--hematoxylin-threshold" if mode == "brightfield" else "--nuclear-threshold"
+    other_value = args.nuclear_threshold if mode == "brightfield" else args.hematoxylin_threshold
+    if other_value is not None:
+        raise SystemExit(f"{'--nuclear-threshold' if mode == 'brightfield' else '--hematoxylin-threshold'} "
+                         f"applies to --mode {'fluorescence' if mode == 'brightfield' else 'brightfield'} only")
+    own_value = args.hematoxylin_threshold if mode == "brightfield" else args.nuclear_threshold
+    if args.threshold_value is not None and own_value is not None:
+        raise SystemExit(f"give --threshold-value or {own}, not both")
+    value = args.threshold_value if args.threshold_value is not None else own_value
+    method = args.threshold_method
+    if value is not None:
+        if method not in (None, "fixed"):
+            raise SystemExit(f"a threshold value ({own} or --threshold-value) selects "
+                             f"--threshold-method fixed, not {method}")
+        method = "fixed"
+    elif method is None:
+        method = "multi-otsu" if mode == "brightfield" else "adaptive"
+
+    offset_given = args.threshold_offset
+    if mode == "fluorescence" and args.nuclear_offset is not None:
+        if offset_given is not None:
+            raise SystemExit("give --threshold-offset or --nuclear-offset, not both")
+        offset_given = args.nuclear_offset
+    if offset_given is not None and method != "adaptive":
+        raise SystemExit(f"an offset applies to --threshold-method adaptive, not {method}")
+
+    if method == "fixed":
+        if value is None:
+            if mode == "fluorescence":
+                raise SystemExit("--threshold-method fixed needs a value in fluorescence: "
+                                 "pass --threshold-value")
+            value = DEFAULT_HEMATOXYLIN_VALUE
+        return "pixel.threshold_fixed", {"value": value, "direction": "Above"}
+
+    if method == "adaptive":
+        window = nuclei_parameters(pixel_um, args, mode)["window"]
+        if mode == "brightfield":
+            offset = BRIGHTFIELD_ADAPTIVE_OFFSET if offset_given is None else offset_given
+            block = min((2 * window) | 1, 1025)
+        else:
+            if offset_given is None:
+                if dtype not in TYPE_RANGE:
+                    raise SystemExit(f"the nuclear channel is {dtype}: pass --threshold-offset or "
+                                     f"--threshold-value in its pixel units")
+                offset_given = DEFAULT_OFFSET * TYPE_RANGE[dtype]
+            offset = offset_given
+            block = min(window | 1, 1025)
+        # threshold = window mean - offset, so a negative offset asks for a pixel brighter
+        # than its surroundings. The window spans the largest nucleus (the operation takes
+        # at most 1025).
+        return "pixel.threshold_adaptive", {"method": "Mean", "blockSize": block,
+                                            "offset": -offset, "direction": "Above"}
+
+    # The histogram methods need a range, since the blur outputs Float32.
+    if mode == "brightfield":
+        low, high = HEMATOXYLIN_RANGE
+    elif dtype in TYPE_RANGE:
+        low, high = 0.0, TYPE_RANGE[dtype]
+    else:
+        raise SystemExit(f"the nuclear channel is {dtype}, with no known range: "
+                         f"use --threshold-method fixed or adaptive")
+    parameters = {}
+    if method == "multi-otsu":
+        classes = args.threshold_classes
+        cut = args.threshold_cut if args.threshold_cut is not None else classes - 1
+        parameters.update(classes=classes, cut=cut)
+    elif method == "percentile":
+        parameters.update(percentile=args.threshold_percentile)
+    parameters.update(direction="Above", histogramMinimum=low, histogramMaximum=high,
+                      binCount=HISTOGRAM_BINS)
+    return "pixel.threshold_" + method.replace("-", "_"), parameters
+
+
+def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None):
+    """threshold is the (operation, parameters) of resolve_threshold."""
     p = nuclei_parameters(pixel_um, args, mode)
     side = 2 * p["opening_radius"] + 1
+    operation, parameters = threshold
     if mode == "fluorescence":
         spec = (PipelineSpec(channels=[channel], analysis_level=0, roi=roi)
                 .add("pixel.gaussian_blur", sigma=1.0))
-        if args.nuclear_threshold is not None:
-            spec = spec.add("pixel.threshold_fixed", value=args.nuclear_threshold, direction="Above")
-        else:
-            # threshold = window mean - offset, so a negative offset asks for a pixel
-            # brighter than its surroundings. The window spans the largest nucleus (the
-            # operation takes at most 1025).
-            spec = spec.add("pixel.threshold_adaptive", method="Mean",
-                            blockSize=min(p["window"] | 1, 1025), offset=-offset, direction="Above")
     else:
         spec = (PipelineSpec(analysis_level=0, roi=roi)
                 # Two planes, hematoxylin then eosin; the chain carries both, and watershed
                 # floods plane 0, the hematoxylin.
                 .add("pixel.stain_deconvolution")
-                .add("pixel.gaussian_blur", sigma=1.0)
-                .add("pixel.threshold_fixed", value=args.hematoxylin_threshold, direction="Above"))
+                .add("pixel.gaussian_blur", sigma=1.0))
     spec = (spec
+            .add(operation, **parameters)
             .add("pixel.fill_holes", maximumHoleSizePx=p["hole_size"])
             .add("pixel.morph_open", shape="Ellipse", elementWidth=side, elementHeight=side,
                  iterations=1))
@@ -293,7 +397,7 @@ def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=200
     image.save(png_path)
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("slide", help="H&E or fluorescence slide file")
     parser.add_argument("--driver", help="SlideIO driver (default: from the file extension)")
@@ -309,19 +413,40 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("brightfield", "fluorescence"),
                         help="brightfield (H&E) or fluorescence (default: fluorescence when the "
                              "scene does not have 3 channels, else brightfield)")
-    parser.add_argument("--hematoxylin-threshold", type=float, default=0.3,
-                        help="brightfield only: hematoxylin amount (optical density) of a nucleus "
-                             "pixel (default %(default)s)")
+    parser.add_argument("--threshold-method", choices=THRESHOLD_METHODS,
+                        help="how the nucleus threshold is set: fixed (a given value), otsu, "
+                             "multi-otsu (--threshold-classes, --threshold-cut), percentile "
+                             "(--threshold-percentile) or adaptive (above the mean of the "
+                             "window around it by --threshold-offset). Default: multi-otsu in "
+                             "brightfield, adaptive in fluorescence; fixed when a value is given")
+    parser.add_argument("--threshold-value", type=float,
+                        help="the cut-off of --threshold-method fixed, in the scene's units "
+                             "(brightfield: hematoxylin optical density)")
+    parser.add_argument("--threshold-classes", type=int, default=3,
+                        help="multi-otsu: number of classes (default %(default)s)")
+    parser.add_argument("--threshold-cut", type=int,
+                        help="multi-otsu: the class boundary used, 1 to classes-1 "
+                             "(default: classes-1, the top one)")
+    parser.add_argument("--threshold-percentile", type=float, default=75.0,
+                        help="percentile: the percentage of the pixels below the cut-off "
+                             "(default %(default)s)")
+    parser.add_argument("--threshold-offset", type=float,
+                        help="adaptive: how much brighter (fluorescence) or denser (brightfield) "
+                             "than the mean of its neighbourhood a nucleus pixel is (default: "
+                             "0.2 optical density in brightfield, 2%% of the channel type's "
+                             "range in fluorescence)")
+    parser.add_argument("--hematoxylin-threshold", type=float,
+                        help="brightfield only: --threshold-value for this mode, selecting "
+                             "--threshold-method fixed (optical density of a nucleus pixel)")
     parser.add_argument("--nuclear-channel",
                         help="fluorescence only: the nuclear stain's channel, an index or a name "
                              "(default: the channel named DAPI or Hoechst)")
     parser.add_argument("--nuclear-threshold", type=float,
-                        help="fluorescence only: a fixed cut-off on the nuclear channel, in the "
-                             "scene's pixel units, instead of the local cut-off")
+                        help="fluorescence only: --threshold-value for this mode, selecting "
+                             "--threshold-method fixed (in the scene's pixel units)")
     parser.add_argument("--nuclear-offset", type=float,
-                        help="fluorescence only: how much brighter than the mean of its "
-                             "neighbourhood a nucleus pixel is, in the scene's pixel units "
-                             "(default: 2%% of the channel type's range)")
+                        help="fluorescence only: --threshold-offset for this mode, in the "
+                             "scene's pixel units")
     parser.add_argument("--nucleus-diameter-um", type=float, default=3.0,
                         help="diameter of the smaller nuclei to find; sets the opening, which "
                              "removes narrower objects, and how close two seeds may be "
@@ -344,12 +469,17 @@ def main(argv=None):
                         help="id written in the exports (default none); not patient-identifying")
     parser.add_argument("--overlay", action="store_true",
                         help="write nuclei_overlay.png of the --roi region (needs Pillow)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     slide = slideio.open_slide(args.slide, args.driver or driver_for(args.slide))
     scene = slide.get_scene(args.scene)
     mode = args.mode or ("brightfield" if scene.num_channels == 3 else "fluorescence")
-    channel = offset = None
+    channel = None
+    dtype = str(scene.get_channel_data_type(0))
     if mode == "brightfield":
         if scene.num_channels != 3:
             raise SystemExit(f"colour deconvolution needs an RGB scene; this one has "
@@ -364,14 +494,6 @@ def main(argv=None):
                              "--mode brightfield only")
         channel = nuclear_channel(scene, args.nuclear_channel)
         dtype = str(scene.get_channel_data_type(channel))
-        if args.nuclear_threshold is not None and args.nuclear_offset is not None:
-            raise SystemExit("--nuclear-threshold replaces the local cut-off; drop --nuclear-offset")
-        offset = args.nuclear_offset
-        if offset is None and args.nuclear_threshold is None:
-            if dtype not in TYPE_RANGE:
-                raise SystemExit(f"the nuclear channel is {dtype}: pass --nuclear-offset or "
-                                 f"--nuclear-threshold in its pixel units")
-            offset = DEFAULT_OFFSET * TYPE_RANGE[dtype]
         print(f"mode: fluorescence, nuclear channel {channel} "
               f"({scene.get_channel_name(channel) or 'unnamed'}, {dtype})", flush=True)
     roi = parse_roi(args.roi) if args.roi else None
@@ -391,9 +513,11 @@ def main(argv=None):
                   f"pass --pixel-size-um to set it", file=sys.stderr)
             pixel_um = ASSUMED_PIXEL_UM
 
+    threshold = resolve_threshold(args, mode, dtype, pixel_um)
+    print(f"threshold: {threshold[0].split('.')[1]} {threshold[1]}", flush=True)
     tissue_minimum_px = int(0.05 * 1e6 / (pixel_um * pixel_um))     # 0.05 mm^2
     definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum_px),
-                   nuclei_stage(roi, pixel_um, args, mode, channel, offset)]
+                   nuclei_stage(roi, pixel_um, args, mode, channel, threshold)]
 
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
         ws = Workspace.open(args.workspace, slide=scene, scene=args.scene)
@@ -417,9 +541,11 @@ def main(argv=None):
             truncated = f", {result.truncated_objects} cut at the halo" if result.truncated_objects else ""
             print(f"stage {result.name}: {result.objects_written} objects written{truncated}", flush=True)
 
-        summary = ws.summary(layer=NUCLEI, measurements=["area"])
-        print(f"{summary.count} nuclei")
-        if summary.count:
+        # No measurement is registered until a nucleus is written, so count first.
+        count = ws.summary(layer=NUCLEI, measurements=[]).count
+        print(f"{count} nuclei")
+        if count:
+            summary = ws.summary(layer=NUCLEI, measurements=["area"])
             area = summary.measurements["area"]
             to_um2 = pixel_um * pixel_um
             print(f"area: mean {area.mean * to_um2:.1f} um^2, min {area.min * to_um2:.1f}, "
