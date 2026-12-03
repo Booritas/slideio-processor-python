@@ -64,16 +64,19 @@ Hoechst). The threshold is set by --threshold-method, one of five:
 
   fixed        one cut-off for the slide: --threshold-value, or the mode's own spelling,
                --hematoxylin-threshold (optical density) or --nuclear-threshold (pixel
-               units). Giving a value without a method selects fixed.
+               units). Giving a value without a method selects fixed; fixed in brightfield without
+               a value uses 0.3. --hematoxylin-threshold is refused in fluorescence mode (it
+               used to be ignored there), --nuclear-threshold in brightfield.
   otsu         Otsu's cut-off over the slide's histogram (two classes).
   multi-otsu   Otsu with --threshold-classes (default 3) classes, cut at boundary
                --threshold-cut (default the top one, classes - 1): stroma apart from nuclei.
   percentile   the value below which --threshold-percentile (default 75) per cent of the
                pixels lie.
   adaptive     brighter (fluorescence) or denser (brightfield) than the mean of the window
-               around it, as wide as the largest nucleus, by --threshold-offset (default 0.2
-               optical density in brightfield; in fluorescence --nuclear-offset, by default
-               2% of the channel type's range: 5 for 8-bit, 1311 for 16-bit). A local
+               around it, as wide as the largest nucleus, by --threshold-offset in either
+               mode (default 0.2 optical density in brightfield; in fluorescence also
+               spelt --nuclear-offset, by default 2% of the channel type's range: 5 for
+               8-bit, 1311 for 16-bit). A local
                cut-off keeps packed nuclei apart: where cells crowd, the space between nuclei
                is often brighter than the nuclei of sparse tissue.
 
@@ -248,18 +251,25 @@ HEMATOXYLIN_RANGE = (0.0, 4.0)
 HISTOGRAM_BINS = 1024
 DEFAULT_HEMATOXYLIN_VALUE = 0.3     # fixed, brightfield, when no value is given
 BRIGHTFIELD_ADAPTIVE_OFFSET = 0.2   # optical density
+DEFAULT_CLASSES = 3
+DEFAULT_PERCENTILE = 75.0
 
 
 def resolve_threshold(args, mode, dtype, pixel_um=ASSUMED_PIXEL_UM):
     """The threshold step of the nuclei chain as (operation, parameters), from the method
     options. dtype is the nuclear channel's data type (fluorescence); pixel_um sizes the
     adaptive window. Refuses an inconsistent combination with SystemExit."""
-    own = "--hematoxylin-threshold" if mode == "brightfield" else "--nuclear-threshold"
-    other_value = args.nuclear_threshold if mode == "brightfield" else args.hematoxylin_threshold
-    if other_value is not None:
-        raise SystemExit(f"{'--nuclear-threshold' if mode == 'brightfield' else '--hematoxylin-threshold'} "
-                         f"applies to --mode {'fluorescence' if mode == 'brightfield' else 'brightfield'} only")
-    own_value = args.hematoxylin_threshold if mode == "brightfield" else args.nuclear_threshold
+    brightfield = mode == "brightfield"
+    own = "--hematoxylin-threshold" if brightfield else "--nuclear-threshold"
+    foreign = "--nuclear-threshold" if brightfield else "--hematoxylin-threshold"
+    own_value = args.hematoxylin_threshold if brightfield else args.nuclear_threshold
+    foreign_value = args.nuclear_threshold if brightfield else args.hematoxylin_threshold
+    if foreign_value is not None:
+        raise SystemExit(f"{foreign} applies to --mode {'fluorescence' if brightfield else 'brightfield'} "
+                         f"only; use {own} or --threshold-value")
+    if brightfield and args.nuclear_offset is not None:
+        raise SystemExit("--nuclear-offset applies to --mode fluorescence only; "
+                         "use --threshold-offset")
     if args.threshold_value is not None and own_value is not None:
         raise SystemExit(f"give --threshold-value or {own}, not both")
     value = args.threshold_value if args.threshold_value is not None else own_value
@@ -270,15 +280,21 @@ def resolve_threshold(args, mode, dtype, pixel_um=ASSUMED_PIXEL_UM):
                              f"--threshold-method fixed, not {method}")
         method = "fixed"
     elif method is None:
-        method = "multi-otsu" if mode == "brightfield" else "adaptive"
+        method = "multi-otsu" if brightfield else "adaptive"
 
     offset_given = args.threshold_offset
-    if mode == "fluorescence" and args.nuclear_offset is not None:
+    if args.nuclear_offset is not None:
         if offset_given is not None:
             raise SystemExit("give --threshold-offset or --nuclear-offset, not both")
         offset_given = args.nuclear_offset
     if offset_given is not None and method != "adaptive":
-        raise SystemExit(f"an offset applies to --threshold-method adaptive, not {method}")
+        raise SystemExit(f"an offset applies to --threshold-method adaptive, not {method}; "
+                         f"pass --threshold-method adaptive")
+    for option, given, user in (("--threshold-classes", args.threshold_classes, "multi-otsu"),
+                                ("--threshold-cut", args.threshold_cut, "multi-otsu"),
+                                ("--threshold-percentile", args.threshold_percentile, "percentile")):
+        if given is not None and method != user:
+            raise SystemExit(f"{option} applies to --threshold-method {user}, not {method}")
 
     if method == "fixed":
         if value is None:
@@ -317,14 +333,29 @@ def resolve_threshold(args, mode, dtype, pixel_um=ASSUMED_PIXEL_UM):
                          f"use --threshold-method fixed or adaptive")
     parameters = {}
     if method == "multi-otsu":
-        classes = args.threshold_classes
+        classes = args.threshold_classes if args.threshold_classes is not None else DEFAULT_CLASSES
         cut = args.threshold_cut if args.threshold_cut is not None else classes - 1
         parameters.update(classes=classes, cut=cut)
     elif method == "percentile":
-        parameters.update(percentile=args.threshold_percentile)
+        parameters.update(percentile=args.threshold_percentile if args.threshold_percentile is not None
+                          else DEFAULT_PERCENTILE)
     parameters.update(direction="Above", histogramMinimum=low, histogramMaximum=high,
                       binCount=HISTOGRAM_BINS)
     return "pixel.threshold_" + method.replace("-", "_"), parameters
+
+
+def describe_threshold(operation, parameters):
+    """The threshold step as one line of text."""
+    name = operation.split("_", 1)[1].replace("_", "-")
+    if name == "fixed":
+        return f"fixed, value {parameters['value']:g}"
+    if name == "multi-otsu":
+        return f"multi-otsu, {parameters['classes']} classes, cut {parameters['cut']}"
+    if name == "percentile":
+        return f"percentile, {parameters['percentile']:g}"
+    if name == "adaptive":
+        return f"adaptive, offset {parameters['offset']:g}, window {parameters['blockSize']} px"
+    return name
 
 
 def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None):
@@ -422,14 +453,14 @@ def build_parser():
     parser.add_argument("--threshold-value", type=float,
                         help="the cut-off of --threshold-method fixed, in the scene's units "
                              "(brightfield: hematoxylin optical density)")
-    parser.add_argument("--threshold-classes", type=int, default=3,
-                        help="multi-otsu: number of classes (default %(default)s)")
+    parser.add_argument("--threshold-classes", type=int,
+                        help=f"multi-otsu: number of classes (default {DEFAULT_CLASSES})")
     parser.add_argument("--threshold-cut", type=int,
                         help="multi-otsu: the class boundary used, 1 to classes-1 "
                              "(default: classes-1, the top one)")
-    parser.add_argument("--threshold-percentile", type=float, default=75.0,
+    parser.add_argument("--threshold-percentile", type=float,
                         help="percentile: the percentage of the pixels below the cut-off "
-                             "(default %(default)s)")
+                             f"(default {DEFAULT_PERCENTILE:g})")
     parser.add_argument("--threshold-offset", type=float,
                         help="adaptive: how much brighter (fluorescence) or denser (brightfield) "
                              "than the mean of its neighbourhood a nucleus pixel is (default: "
@@ -514,7 +545,7 @@ def main(argv=None):
             pixel_um = ASSUMED_PIXEL_UM
 
     threshold = resolve_threshold(args, mode, dtype, pixel_um)
-    print(f"threshold: {threshold[0].split('.')[1]} {threshold[1]}", flush=True)
+    print(f"threshold: {describe_threshold(*threshold)}", flush=True)
     tissue_minimum_px = int(0.05 * 1e6 / (pixel_um * pixel_um))     # 0.05 mm^2
     definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum_px),
                    nuclei_stage(roi, pixel_um, args, mode, channel, threshold)]
