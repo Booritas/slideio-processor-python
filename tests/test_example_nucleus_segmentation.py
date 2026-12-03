@@ -99,6 +99,22 @@ def test_brightfield_adaptive_offset(example, parse):
     (["--threshold-offset", "0.1", "--threshold-method", "percentile"], "fluorescence",
      "an offset applies to --threshold-method adaptive, not percentile"),
     (["--threshold-offset", "0.1"], "brightfield", "pass --threshold-method adaptive"),
+    (["--hematoxylin-threshold", "0.9", "--threshold-offset", "0.1"], "brightfield",
+     r"drop the value \(--hematoxylin-threshold or --threshold-value\) or the offset"),
+    (["--threshold-value", "5", "--threshold-offset", "1"], "fluorescence",
+     r"drop the value \(--nuclear-threshold or --threshold-value\) or the offset"),
+    (["--threshold-method", "multi-otsu", "--threshold-classes", "1"], "brightfield",
+     "--threshold-classes must be 2 to 5, got 1"),
+    (["--threshold-method", "multi-otsu", "--threshold-classes", "6"], "brightfield",
+     "--threshold-classes must be 2 to 5, got 6"),
+    (["--threshold-method", "multi-otsu", "--threshold-cut", "0"], "brightfield",
+     r"--threshold-cut must be 1 to classes - 1 \(2\), got 0"),
+    (["--threshold-method", "multi-otsu", "--threshold-classes", "4", "--threshold-cut", "4"],
+     "brightfield", r"--threshold-cut must be 1 to classes - 1 \(3\), got 4"),
+    (["--threshold-method", "percentile", "--threshold-percentile", "101"], "brightfield",
+     "--threshold-percentile must be 0 to 100, got 101"),
+    (["--threshold-method", "percentile", "--threshold-percentile", "-1"], "brightfield",
+     "--threshold-percentile must be 0 to 100, got -1"),
     (["--nuclear-threshold", "5"], "brightfield",
      "--nuclear-threshold applies to --mode fluorescence only"),
     (["--hematoxylin-threshold", "0.3"], "fluorescence",
@@ -134,17 +150,62 @@ def test_classes_cut_and_percentile_given(example, parse):
 
 
 def test_describe_threshold(example, parse):
-    assert example.describe_threshold(*example.resolve_threshold(parse(), "brightfield", "uint8"))         == "multi-otsu, 3 classes, cut 2"
+    threshold = example.resolve_threshold(parse(), "brightfield", "uint8")
+    assert example.describe_threshold(*threshold) == "multi-otsu, 3 classes, cut 2"
+
+
+@pytest.mark.parametrize("option, value, message", [
+    ("--nuclear-threshold", "5", "use --hematoxylin-threshold or --threshold-value"),
+    ("--nuclear-offset", "3", "use --threshold-offset"),
+])
+def test_main_brightfield_gives_the_specific_message(example, blob_slide, tmp_path, option, value,
+                                                     message):
+    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--pixel-size-um", "1.0", option, value]
+    with pytest.raises(SystemExit, match=message):
+        example.main(argv)
+    assert not (tmp_path / "ws").exists()
+
+
+def test_main_brightfield_refuses_nuclear_channel(example, blob_slide, tmp_path):
+    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--nuclear-channel", "0"]
+    with pytest.raises(SystemExit, match="--nuclear-channel applies to --mode fluorescence only"):
+        example.main(argv)
+
+
+@pytest.fixture
+def stained_slide(tmp_path):
+    """A 600x600 RGB PNG: white, with a pink 500x500 tissue square and 25 purple nuclei of
+    radius 6 px (12 um at 1 um per pixel). blob_slide cannot serve: its grey discs have no
+    saturation, so tissue detection (saturationThreshold 0.07) finds no tissue, and each is
+    below the tissue stage's 0.05 mm2 minimum region at 1 um per pixel."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (600, 600), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 50, 549, 549), fill=(240, 190, 215))
+    for i in range(5):
+        for j in range(5):
+            cx, cy = 100 + 100 * i, 100 + 100 * j
+            draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(70, 40, 120))
+    path = tmp_path / "stained.png"
+    image.save(path)
+    return path
 
 
 @pytest.mark.parametrize("method", ["fixed", "otsu", "multi-otsu", "percentile", "adaptive"])
-def test_runs_end_to_end_on_blob_slide(example, blob_slide, tmp_path, method):
-    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+def test_runs_end_to_end_on_stained_slide(example, stained_slide, tmp_path, method):
+    argv = [str(stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
             "--pixel-size-um", "1.0", "--threshold-method", method]
     if method == "fixed":
         argv += ["--hematoxylin-threshold", "0.3"]
+    if method == "percentile":
+        # The nuclei are about 1% of the slide, so the default 75th percentile lies in the stroma.
+        argv += ["--threshold-percentile", "99"]
     example.main(argv)
-    assert (tmp_path / "out" / "nuclei.geojson").is_file()
+    with open(tmp_path / "out" / "nuclei.geojson", encoding="utf-8") as f:
+        assert len(json.load(f)["features"]) == 25
     with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
         stages = {stage["stage"]: stage for stage in json.load(f)["stages"]}
     names = [op["name"] for op in stages["nuclei"]["pipeline"]["operations"]]

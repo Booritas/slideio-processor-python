@@ -73,8 +73,9 @@ Hoechst). The threshold is set by --threshold-method, one of five:
   percentile   the value below which --threshold-percentile (default 75) per cent of the
                pixels lie.
   adaptive     brighter (fluorescence) or denser (brightfield) than the mean of the window
-               around it, as wide as the largest nucleus, by --threshold-offset in either
-               mode (default 0.2 optical density in brightfield; in fluorescence also
+               around it, by --threshold-offset in either mode. The window is as wide as the
+               largest nucleus in fluorescence, twice as wide in brightfield (default
+               0.2 optical density in brightfield; in fluorescence also
                spelt --nuclear-offset, by default 2% of the channel type's range: 5 for
                8-bit, 1311 for 16-bit). A local
                cut-off keeps packed nuclei apart: where cells crowd, the space between nuclei
@@ -288,8 +289,22 @@ def resolve_threshold(args, mode, dtype, pixel_um=ASSUMED_PIXEL_UM):
             raise SystemExit("give --threshold-offset or --nuclear-offset, not both")
         offset_given = args.nuclear_offset
     if offset_given is not None and method != "adaptive":
-        raise SystemExit(f"an offset applies to --threshold-method adaptive, not {method}; "
-                         f"pass --threshold-method adaptive")
+        if value is not None:
+            hint = f"drop the value ({own} or --threshold-value) or the offset"
+        else:
+            hint = "pass --threshold-method adaptive"
+        raise SystemExit(f"an offset applies to --threshold-method adaptive, not {method}; {hint}")
+    classes = args.threshold_classes
+    if classes is not None and not 2 <= classes <= 5:
+        raise SystemExit(f"--threshold-classes must be 2 to 5, got {classes}")
+    if args.threshold_cut is not None:
+        top = (classes if classes is not None else DEFAULT_CLASSES) - 1
+        if not 1 <= args.threshold_cut <= top:
+            raise SystemExit(f"--threshold-cut must be 1 to classes - 1 ({top}), "
+                             f"got {args.threshold_cut}")
+    pct = args.threshold_percentile
+    if pct is not None and not 0 <= pct <= 100:
+        raise SystemExit(f"--threshold-percentile must be 0 to 100, got {pct:g}")
     for option, given, user in (("--threshold-classes", args.threshold_classes, "multi-otsu"),
                                 ("--threshold-cut", args.threshold_cut, "multi-otsu"),
                                 ("--threshold-percentile", args.threshold_percentile, "percentile")):
@@ -515,9 +530,8 @@ def main(argv=None):
         if scene.num_channels != 3:
             raise SystemExit(f"colour deconvolution needs an RGB scene; this one has "
                              f"{scene.num_channels} channels: use --mode fluorescence")
-        if (args.nuclear_channel, args.nuclear_threshold, args.nuclear_offset) != (None, None, None):
-            raise SystemExit("--nuclear-channel, --nuclear-threshold and --nuclear-offset apply "
-                             "to --mode fluorescence only")
+        if args.nuclear_channel is not None:
+            raise SystemExit("--nuclear-channel applies to --mode fluorescence only")
         print("mode: brightfield", flush=True)
     else:
         if args.large_areas is not None:
