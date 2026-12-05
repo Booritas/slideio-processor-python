@@ -305,7 +305,7 @@ def test_pixel_size_override_with_scene(blob_slide, tmp_path):
         assert ws.pixel_size_um == 0.5
 
 
-@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), -float("inf"), "0.25", True, [1.0]])
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), -float("inf"), "0.25", True, [1.0], 10**400])
 def test_pixel_size_invalid_refused(blob_slide, tmp_path, value):
     path = tmp_path / "ws"
     with pytest.raises(InvalidArgumentError, match=r"^Workspace: .*" + re.escape(repr(value))):

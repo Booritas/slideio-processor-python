@@ -231,13 +231,15 @@ class Workspace:
     def pixel_size_um(self) -> Optional[float]:
         """The level-0 pixel size in micrometres in effect: the stored override, else the
         slide's own value; None when there is neither (an uncalibrated or anisotropic slide).
-        Read when the workspace was opened."""
+        As of the create or open, or of this object's own last clear_pixel_size(); a change
+        made by another process is not seen until the workspace is reopened."""
         value = self._handle().pixel_size_um()
         return value if value > 0 else None
 
     @property
     def pixel_size_overridden(self) -> bool:
-        """Whether pixel_size_um comes from a stored override rather than from the slide."""
+        """Whether pixel_size_um comes from a stored override rather than from the slide; as
+        of the same moment as pixel_size_um."""
         return self._handle().pixel_size_overridden()
 
     def clear_pixel_size(self) -> None:

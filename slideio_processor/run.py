@@ -26,7 +26,10 @@ def _pixel_size(value, who):
         return None
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise InvalidArgumentError(f"{who}: pixel_size_um must be a number of micrometres above 0, got {value!r}")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        number = math.inf
     if not math.isfinite(number) or number <= 0:
         raise InvalidArgumentError(f"{who}: pixel_size_um must be finite and above 0, got {value!r}")
     return number

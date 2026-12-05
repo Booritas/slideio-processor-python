@@ -302,7 +302,7 @@ def test_pixel_size_um_and_slide_pixel_size(dpi_slide, three_stage_json, tmp_pat
         _run(dpi_slide, tmp_path, three_stage_json, pixel_size_um=0.25, slide_pixel_size=True)
 
 
-@pytest.mark.parametrize("value", [0, -1.5, float("nan"), float("inf"), "0.25", True])
+@pytest.mark.parametrize("value", [0, -1.5, float("nan"), float("inf"), "0.25", True, 10**400])
 def test_run_pixel_size_invalid_refused(blob_slide, three_stage_json, tmp_path, value):
     with pytest.raises(InvalidArgumentError, match=re.escape(repr(value))):
         _run(blob_slide, tmp_path, three_stage_json, pixel_size_um=value)

@@ -28,7 +28,8 @@ for stage in result.stages:
 
 ```
 slideio-processor run --pipeline <file> --slide <path> [--scene <index>] \
-    --workspace <dir> --out <dir> [--slide-id <id>] \n    [--pixel-size-um <microns> | --slide-pixel-size] [--quiet]
+    --workspace <dir> --out <dir> [--slide-id <id>] \
+    [--pixel-size-um <microns> | --slide-pixel-size] [--quiet]
 ```
 
 `python -m slideio_processor` is equivalent. stdout gets one line per stage and per export;
