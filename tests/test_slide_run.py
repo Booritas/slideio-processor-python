@@ -1,5 +1,6 @@
 import _thread
 import os
+import re
 import threading
 import time
 
@@ -280,3 +281,35 @@ def test_overlapping_run_of_one_object_refused(blob_slide, three_stage_json, tmp
     assert len(results) == 1 and all(s.ran for s in results[0].stages)
     # Once the first run has finished, the object runs again.
     assert not any(s.ran for s in run.run().stages)
+
+
+def _pixel_sizes(out):
+    """boundingBox.width.um / bbox_width of every row of nuclei.csv: the pixel size in effect."""
+    lines = [x for x in (out / "nuclei.csv").read_text(encoding="utf-8").splitlines() if not x.startswith("#")]
+    header = lines[0].split(",")
+    rows = [x.split(",") for x in lines[1:]]
+    return [float(r[header.index("boundingBox.width.um")]) / float(r[header.index("bbox_width")]) for r in rows]
+
+
+def test_pixel_size_um_and_slide_pixel_size(dpi_slide, three_stage_json, tmp_path):
+    _run(dpi_slide, tmp_path, three_stage_json, pixel_size_um=0.25).run()
+    assert _pixel_sizes(tmp_path / "out") == pytest.approx([0.25] * 9)
+    # slide_pixel_size=True clears the stored override: the slide's 72 dpi apply again.
+    SlideRun(PipelineFile.from_json(three_stage_json), dpi_slide, tmp_path / "ws", tmp_path / "out2",
+             slide_pixel_size=True).run()
+    assert _pixel_sizes(tmp_path / "out2") == pytest.approx([352.78] * 9, rel=1e-3)
+    with pytest.raises(InvalidArgumentError, match="pixel_size_um.*slide_pixel_size"):
+        _run(dpi_slide, tmp_path, three_stage_json, pixel_size_um=0.25, slide_pixel_size=True)
+
+
+@pytest.mark.parametrize("value", [0, -1.5, float("nan"), float("inf"), "0.25", True])
+def test_run_pixel_size_invalid_refused(blob_slide, three_stage_json, tmp_path, value):
+    with pytest.raises(InvalidArgumentError, match=re.escape(repr(value))):
+        _run(blob_slide, tmp_path, three_stage_json, pixel_size_um=value)
+    assert not (tmp_path / "ws").exists()
+
+
+@pytest.mark.parametrize("value", [1, "yes"])
+def test_run_slide_pixel_size_must_be_bool(blob_slide, three_stage_json, tmp_path, value):
+    with pytest.raises(InvalidArgumentError, match=re.escape(repr(value))):
+        _run(blob_slide, tmp_path, three_stage_json, slide_pixel_size=value)

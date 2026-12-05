@@ -1,6 +1,8 @@
 #include "bindings.hpp"
 #include "progress.hpp"
 
+#include <pybind11/stl.h>
+
 #include <slideio/processor/config/configuration.hpp>
 #include <slideio/processor/core/control.hpp>
 #include <slideio/processor/run/pipeline_file.hpp>
@@ -10,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -68,13 +71,17 @@ void bindRun(py::module_& m) {
     py::class_<sp::SlideRun>(m, "_SlideRun")
         .def(py::init([](const sp::PipelineFile& file, const std::string& slide, int32_t scene,
                          const std::string& workspace, const std::string& out, const std::string& slideId,
-                         const sp::Configuration& configuration) {
+                         const sp::Configuration& configuration, const std::optional<double>& pixelSize,
+                         bool slidePixelSize) {
                  auto slideRun = std::make_unique<sp::SlideRun>(file, slide.c_str(), scene, workspace.c_str(),
                                                                 out.c_str(), configuration);
                  slideRun->slideId(slideId.c_str());
+                 // Python allows at most one of the two.
+                 if (pixelSize) slideRun->pixelSizeMicrons(*pixelSize);
+                 if (slidePixelSize) slideRun->useSlidePixelSize();
                  return slideRun;
              }),
              py::arg("file"), py::arg("slide"), py::arg("scene"), py::arg("workspace"), py::arg("out"),
-             py::arg("slide_id"), py::arg("configuration"))
+             py::arg("slide_id"), py::arg("configuration"), py::arg("pixel_size"), py::arg("slide_pixel_size"))
         .def("run", &run, py::arg("progress"), py::arg("cancellation"));
 }

@@ -28,7 +28,7 @@ for stage in result.stages:
 
 ```
 slideio-processor run --pipeline <file> --slide <path> [--scene <index>] \
-    --workspace <dir> --out <dir> [--slide-id <id>] [--quiet]
+    --workspace <dir> --out <dir> [--slide-id <id>] \n    [--pixel-size-um <microns> | --slide-pixel-size] [--quiet]
 ```
 
 `python -m slideio_processor` is equivalent. stdout gets one line per stage and per export;
@@ -38,6 +38,15 @@ stderr gets progress unless `--quiet`. Exit codes: 0 success, 1 a processing err
 The slide id is the identifier the CSV and GeoJSON exports carry; the default is empty, which
 means they carry none. Pass `--slide-id` to identify the slide there. Choose an id that is not
 patient-identifying.
+
+The level-0 pixel size, which scales the `.um` and `.um2` measurements, comes from the slide
+when the slide records one. `--pixel-size-um 0.25` overrides it and stores the value in the
+workspace, so later runs keep it; changing it makes every stage stale. `--slide-pixel-size`
+clears a stored override. The two flags exclude each other. From Python, give
+`pixel_size_um=` to `SlideRun`, `Workspace.create` and `Workspace.open`, and `slide_pixel_size=True`
+to `SlideRun`; `Workspace.pixel_size_um` (None when neither the override nor the slide has a
+value), `Workspace.pixel_size_overridden` and `Workspace.clear_pixel_size()` read and clear it.
+A Python operation sees it as `TileContext.pixel_size_um`.
 
 ## Examples
 

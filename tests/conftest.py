@@ -31,6 +31,18 @@ def blob_slide(tmp_path):
 
 
 @pytest.fixture
+def dpi_slide(blob_slide, tmp_path):
+    """A copy of blob_slide that records 72 dpi, so the slide's own level-0 pixel size is
+    about 352.78 micrometres."""
+    from PIL import Image
+
+    path = tmp_path / "slide72.png"
+    with Image.open(blob_slide) as image:
+        image.save(path, dpi=(72, 72))
+    return path
+
+
+@pytest.fixture
 def seam_slide(tmp_path):
     """A 2200x400 RGB slide: white, with three dark discs of radius 40 centred at (300, 200),
     (1024, 200) and (1700, 200). It is a TIFF with 1024x1024 tiles, named seam.svs, so the

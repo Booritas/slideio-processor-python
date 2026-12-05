@@ -419,3 +419,21 @@ def test_exit_after_run_is_clean(blob_slide, tmp_path):
 def test_tile_context_cannot_be_constructed():
     with pytest.raises(TypeError):
         TileContext()
+
+
+def test_tile_context_pixel_size_is_override(seam_slide, tmp_path):
+    seen = []
+
+    class Grey(Operation):
+        name = "test.tile_context_pixel_size_is_override"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            seen.append(context.pixel_size_um)
+            return _mean(tile)
+
+    text = one_stage_pipeline(Grey.name, {"version": "1"}, writes_raster="grey", exports=[_EXPORT])
+    SlideRun(PipelineFile.from_json(text), seam_slide, tmp_path / "ws", tmp_path / "out",
+             pixel_size_um=0.25).run()
+    assert seen == [0.25] * 3

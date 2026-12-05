@@ -1,6 +1,8 @@
 """SlideRun: runs a pipeline file against one slide scene and writes its exports."""
 import dataclasses
 import importlib
+import math
+import numbers
 import threading
 from typing import Callable, Optional, Tuple
 
@@ -14,6 +16,20 @@ _INT32_MIN = -(2**31)
 _INT32_MAX = 2**31 - 1
 
 _native = load_native()
+
+
+def _pixel_size(value, who):
+    """The level-0 pixel size in micrometres as a float, or None for None. A bool, a
+    non-number, or a value that is not finite and above 0 raises InvalidArgumentError naming
+    repr(value)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise InvalidArgumentError(f"{who}: pixel_size_um must be a number of micrometres above 0, got {value!r}")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise InvalidArgumentError(f"{who}: pixel_size_um must be finite and above 0, got {value!r}")
+    return number
 
 
 class Cancellation:
@@ -72,11 +88,18 @@ class SlideRun:
     paths are str or os.PathLike. slide_id is the identifier the CSV and GeoJSON exports
     carry; the default "" means they carry none. configuration is a Configuration; None
     means the library defaults.
+
+    pixel_size_um (a float above 0, micrometres) overrides the slide's level-0 pixel size and
+    is stored in the workspace, where later runs keep using it; slide_pixel_size=True clears a
+    stored override instead, so the slide's own value applies again (which makes every stage
+    stale when an override was stored). With neither, the workspace keeps what it has. Giving
+    both raises InvalidArgumentError.
     """
 
     __slots__ = ("_run", "_lock", "_requires")
 
-    def __init__(self, pipeline, slide, workspace, out, *, scene=0, slide_id="", configuration=None):
+    def __init__(self, pipeline, slide, workspace, out, *, scene=0, slide_id="", configuration=None,
+                 pixel_size_um=None, slide_pixel_size=False):
         # Outside int32, pybind11's conversion would fail with a TypeError that
         # repeats every argument; refuse here with a clean message.
         # Negative scenes inside int32 are refused by the library, with its own message.
@@ -88,8 +111,15 @@ class SlideRun:
             configuration = Configuration()
         elif not isinstance(configuration, Configuration):
             raise TypeError(f"SlideRun: the configuration must be a Configuration, got {configuration!r}")
+        pixel_size = _pixel_size(pixel_size_um, "SlideRun")
+        if not isinstance(slide_pixel_size, bool):
+            raise InvalidArgumentError(f"SlideRun: slide_pixel_size must be a bool, got {slide_pixel_size!r}")
+        if pixel_size is not None and slide_pixel_size:
+            raise InvalidArgumentError(
+                f"SlideRun: pixel_size_um ({pixel_size_um!r}) and slide_pixel_size=True exclude each other")
         self._run = _native._SlideRun(pipeline._file, _path_string(slide), scene, _path_string(workspace),
-                                      _path_string(out), _text(slide_id, "the slide id"), configuration._native())
+                                      _path_string(out), _text(slide_id, "the slide id"), configuration._native(),
+                                      pixel_size, slide_pixel_size)
         self._lock = threading.Lock()
         self._requires = tuple(pipeline.requires)
 

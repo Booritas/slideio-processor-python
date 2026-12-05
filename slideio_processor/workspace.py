@@ -16,7 +16,7 @@ from .configuration import Configuration
 from .errors import CancelledError, InvalidArgumentError, IoError
 from .objects import ObjectBatch, ObjectQuery, ObjectRecord, ResultSummary
 from .pipeline_file import ExportSpec, _path_string, _text
-from .run import Cancellation, ExportResult
+from .run import Cancellation, ExportResult, _pixel_size
 from .stages import StageDefinition, StageInfo, _declare, _info
 
 _native = load_native()
@@ -155,37 +155,44 @@ class Workspace:
         self._running = False
 
     @classmethod
-    def create(cls, path, slide, *, scene=None, configuration=None) -> "Workspace":
+    def create(cls, path, slide, *, scene=None, configuration=None, pixel_size_um=None) -> "Workspace":
         """Creates a workspace at path, which must not exist or be an empty directory, over
         slide: a slide path (str or os.PathLike; scene defaults to 0) or a slideio.Scene
-        (scene= required)."""
+        (scene= required). pixel_size_um, a float above 0 in micrometres, overrides the slide's
+        level-0 pixel size and is stored in the workspace."""
         path = _path(path, "the workspace path")
+        pixel_size = _pixel_size(pixel_size_um, "Workspace")
         if _is_scene(slide):
             index = _require_scene_index(scene)
             slide_path = _path(slide.file_path, "the scene's file path")
             native_configuration = _configuration(configuration)
             return cls(_native._Workspace.create_from_scene(
-                path, slide._native_handle(), slide_path, index, native_configuration))
+                path, slide._native_handle(), slide_path, index, native_configuration, pixel_size))
         if isinstance(slide, (str, os.PathLike)):
             slide_path = _path(slide, "the slide path")
             index = 0 if scene is None else _scene_index(scene)
-            return cls(_native._Workspace.create_from_path(path, slide_path, index, _configuration(configuration)))
+            return cls(_native._Workspace.create_from_path(
+                path, slide_path, index, _configuration(configuration), pixel_size))
         raise TypeError(f"Workspace: the slide must be a path or a slideio.Scene, got {slide!r}")
 
     @classmethod
-    def open(cls, path, *, slide=None, scene=None, configuration=None) -> "Workspace":
+    def open(cls, path, *, slide=None, scene=None, configuration=None, pixel_size_um=None) -> "Workspace":
         """Opens an existing workspace for writing. Without slide, the slide is reopened from
         the path the workspace recorded; with a slideio.Scene of that slide, the scene is
-        bound instead, and scene= must equal the recorded index."""
+        bound instead, and scene= must equal the recorded index. pixel_size_um, a float above
+        0 in micrometres, replaces the stored override (marking every stage stale when the
+        value changes); None keeps what the workspace has."""
         path = _path(path, "the workspace path")
+        pixel_size = _pixel_size(pixel_size_um, "Workspace")
         if slide is None:
             if scene is not None:
                 raise InvalidArgumentError("Workspace: scene= is given only with a slideio.Scene")
-            return cls(_native._Workspace.open(path, _configuration(configuration)))
+            return cls(_native._Workspace.open(path, _configuration(configuration), pixel_size))
         if _is_scene(slide):
             index = _require_scene_index(scene)
             native_configuration = _configuration(configuration)
-            return cls(_native._Workspace.open_with_scene(path, slide._native_handle(), index, native_configuration))
+            return cls(_native._Workspace.open_with_scene(
+                path, slide._native_handle(), index, native_configuration, pixel_size))
         if isinstance(slide, (str, os.PathLike)):
             raise InvalidArgumentError(
                 f"Workspace: open takes no slide path ({slide!r}): the workspace records its slide; "
@@ -219,6 +226,27 @@ class Workspace:
     @property
     def closed(self) -> bool:
         return self._closed
+
+    @property
+    def pixel_size_um(self) -> Optional[float]:
+        """The level-0 pixel size in micrometres in effect: the stored override, else the
+        slide's own value; None when there is neither (an uncalibrated or anisotropic slide).
+        Read when the workspace was opened."""
+        value = self._handle().pixel_size_um()
+        return value if value > 0 else None
+
+    @property
+    def pixel_size_overridden(self) -> bool:
+        """Whether pixel_size_um comes from a stored override rather than from the slide."""
+        return self._handle().pixel_size_overridden()
+
+    def clear_pixel_size(self) -> None:
+        """Removes the stored override, so the slide's own pixel size applies again; every
+        stage becomes stale when one was stored. A read-only workspace raises IoError; a stage
+        run or export of this object in progress raises InvalidArgumentError."""
+        self._require_writable()
+        with self._mutation("clear the pixel size") as handle:
+            handle.clear_pixel_size()
 
     def close(self) -> None:
         """Closes the store, releasing the writer lock, and releases the slide. A second

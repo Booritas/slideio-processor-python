@@ -159,6 +159,21 @@ void declareRaster(sp::Workspace& workspace, const std::string& name, sp::DataTy
     rasters.declare(sp::RasterDeclaration(name.c_str(), type, planes));
 }
 
+// A workspace over the overload with or without a pixel size override (the library has a
+// sibling overload per writable create/open, not a std::optional). The value is validated by
+// Python first; the library refuses a bad one too.
+template <typename... Args>
+sp::WorkspacePtr createWith(const std::optional<double>& pixelSize, Args&&... args) {
+    if (pixelSize) return sp::Workspace::create(std::forward<Args>(args)..., *pixelSize);
+    return sp::Workspace::create(std::forward<Args>(args)...);
+}
+
+template <typename... Args>
+sp::WorkspacePtr openWith(const std::optional<double>& pixelSize, Args&&... args) {
+    if (pixelSize) return sp::Workspace::open(std::forward<Args>(args)..., *pixelSize);
+    return sp::Workspace::open(std::forward<Args>(args)...);
+}
+
 // The holder Python keeps. It shares ownership of the library's workspace and, when it is
 // the last owner, drops it with the GIL released: ~Workspace closes the store and waits on
 // library locks, which must never happen with the GIL held (a worker thread logging through
@@ -185,35 +200,38 @@ void bindWorkspace(py::module_& m) {
         .def_static(
             "create_from_path",
             [](const std::string& path, const std::string& slidePath, int32_t scene,
-               const sp::Configuration& configuration) {
-                return holderOf(sp::Workspace::create(path.c_str(), slidePath.c_str(), scene, configuration));
+               const sp::Configuration& configuration, const std::optional<double>& pixelSize) {
+                return holderOf(createWith(pixelSize, path.c_str(), slidePath.c_str(), scene, configuration));
             },
-            py::arg("path"), py::arg("slide_path"), py::arg("scene"), py::arg("configuration"), Release())
+            py::arg("path"), py::arg("slide_path"), py::arg("scene"), py::arg("configuration"),
+            py::arg("pixel_size"), Release())
         .def_static(
             "create_from_scene",
             [](const std::string& path, const py::object& capsule, const std::string& slidePath, int32_t scene,
-               const sp::Configuration& configuration) {
+               const sp::Configuration& configuration, const std::optional<double>& pixelSize) {
                 ScenePointer pointer = sceneOf(capsule);
                 py::gil_scoped_release release;
-                return holderOf(sp::Workspace::create(path.c_str(), std::move(pointer), slidePath.c_str(), scene,
-                                                      configuration));
+                return holderOf(createWith(pixelSize, path.c_str(), std::move(pointer), slidePath.c_str(), scene,
+                                           configuration));
             },
-            py::arg("path"), py::arg("capsule"), py::arg("slide_path"), py::arg("scene"), py::arg("configuration"))
+            py::arg("path"), py::arg("capsule"), py::arg("slide_path"), py::arg("scene"), py::arg("configuration"),
+            py::arg("pixel_size"))
         .def_static(
             "open",
-            [](const std::string& path, const sp::Configuration& configuration) {
-                return holderOf(sp::Workspace::open(path.c_str(), configuration));
+            [](const std::string& path, const sp::Configuration& configuration,
+               const std::optional<double>& pixelSize) {
+                return holderOf(openWith(pixelSize, path.c_str(), configuration));
             },
-            py::arg("path"), py::arg("configuration"), Release())
+            py::arg("path"), py::arg("configuration"), py::arg("pixel_size"), Release())
         .def_static(
             "open_with_scene",
             [](const std::string& path, const py::object& capsule, int32_t scene,
-               const sp::Configuration& configuration) {
+               const sp::Configuration& configuration, const std::optional<double>& pixelSize) {
                 ScenePointer pointer = sceneOf(capsule);
                 py::gil_scoped_release release;
-                return holderOf(sp::Workspace::open(path.c_str(), std::move(pointer), scene, configuration));
+                return holderOf(openWith(pixelSize, path.c_str(), std::move(pointer), scene, configuration));
             },
-            py::arg("path"), py::arg("capsule"), py::arg("scene"), py::arg("configuration"))
+            py::arg("path"), py::arg("capsule"), py::arg("scene"), py::arg("configuration"), py::arg("pixel_size"))
         .def_static(
             "open_read_only",
             [](const std::string& path, const sp::Configuration& configuration) {
@@ -225,6 +243,9 @@ void bindWorkspace(py::module_& m) {
         .def("scene_index", &sp::Workspace::sceneIndex, Release())
         .def("is_read_only", &sp::Workspace::isReadOnly, Release())
         .def("close", &sp::Workspace::close, Release())
+        .def("pixel_size_um", &sp::Workspace::pixelSizeMicrons, Release())
+        .def("pixel_size_overridden", &sp::Workspace::pixelSizeOverridden, Release())
+        .def("clear_pixel_size", &sp::Workspace::clearPixelSize, Release())
         .def("layers",
              [](sp::Workspace& self) {
                  std::vector<LayerRow> rows;

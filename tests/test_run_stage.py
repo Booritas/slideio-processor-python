@@ -534,3 +534,22 @@ def test_second_ctrl_c_waits_for_the_run(blob_slide, tmp_path):
         signal.signal(signal.SIGINT, previous)
         release.set()
         ws.close()
+
+
+def test_override_reaches_csv(blob_slide, tmp_path):
+    from slideio_processor import ExportSpec
+    from support.workspaces import nuclei_definition
+
+    with Workspace.create(tmp_path / "ws", blob_slide, pixel_size_um=0.25) as ws:
+        ws.declare_layer("nuclei")
+        ws.declare_stage(nuclei_definition())
+        ws.run_stage("nuclei")
+        pixel_areas = sorted(o.measurements["area"] for o in ws.objects())
+        ws.export(ExportSpec.csv("n.csv", "nuclei"), tmp_path / "out")
+    # The CSV carries area.um2 only; the pixel area is the stored "area" measurement.
+    lines = [line for line in (tmp_path / "out" / "n.csv").read_text(encoding="utf-8").splitlines()
+             if not line.startswith("#")]
+    header = lines[0].split(",")
+    um2 = sorted(float(line.split(",")[header.index("area.um2")]) for line in lines[1:])
+    assert len(um2) == len(pixel_areas) == 9
+    assert um2 == pytest.approx([area * 0.0625 for area in pixel_areas])

@@ -1,6 +1,8 @@
 """Workspace: create and open over a path or a slideio.Scene, layers and rasters."""
 import gc
 import os
+import re
+import threading
 
 import numpy
 import pytest
@@ -255,3 +257,116 @@ def test_raster_dtype_messages(blob_slide, tmp_path):
         with pytest.raises(InvalidArgumentError, match="not a NumPy dtype"):
             ws.declare_raster("bad", (numpy.float32, -1))
         assert ws.rasters == ()
+
+
+def test_pixel_size_override_round_trip(dpi_slide, tmp_path):
+    path = tmp_path / "ws"
+    with Workspace.create(path, dpi_slide, pixel_size_um=0.25) as ws:
+        assert ws.pixel_size_um == 0.25
+        assert ws.pixel_size_overridden is True
+    with Workspace.open(path) as ws:
+        assert ws.pixel_size_um == 0.25
+        assert ws.pixel_size_overridden is True
+        ws.clear_pixel_size()
+        assert ws.pixel_size_overridden is False
+        assert ws.pixel_size_um == pytest.approx(352.78, rel=1e-3)
+    with Workspace.open_read_only(path) as ws:
+        assert ws.pixel_size_overridden is False
+        assert ws.pixel_size_um == pytest.approx(352.78, rel=1e-3)
+        with pytest.raises(IoError):
+            ws.clear_pixel_size()
+
+
+def test_pixel_size_open_override_and_uncalibrated(blob_slide, tmp_path):
+    from PIL import Image
+
+    # A TIFF without resolution tags is uncalibrated: no value in effect until an override.
+    plain = tmp_path / "plain.tif"
+    Image.open(blob_slide).save(plain)
+    with Workspace.create(tmp_path / "plain_ws", plain) as ws:
+        assert ws.pixel_size_um is None
+        assert ws.pixel_size_overridden is False
+    with Workspace.open(tmp_path / "plain_ws", pixel_size_um=1.5) as ws:
+        assert ws.pixel_size_um == 1.5
+    path = tmp_path / "ws"
+    with Workspace.create(path, blob_slide) as ws:
+        assert ws.pixel_size_overridden is False
+    with Workspace.open(path, pixel_size_um=2) as ws:
+        assert ws.pixel_size_um == 2.0
+        assert ws.pixel_size_overridden is True
+    slide, scene = slide_scene(blob_slide)
+    with Workspace.open(path, slide=scene, scene=0, pixel_size_um=3.5) as ws:
+        assert ws.pixel_size_um == 3.5
+
+
+def test_pixel_size_override_with_scene(blob_slide, tmp_path):
+    slide, scene = slide_scene(blob_slide)
+    with Workspace.create(tmp_path / "ws", scene, scene=0, pixel_size_um=0.5) as ws:
+        assert ws.pixel_size_um == 0.5
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), -float("inf"), "0.25", True, [1.0]])
+def test_pixel_size_invalid_refused(blob_slide, tmp_path, value):
+    path = tmp_path / "ws"
+    with pytest.raises(InvalidArgumentError, match=r"^Workspace: .*" + re.escape(repr(value))):
+        Workspace.create(path, blob_slide, pixel_size_um=value)
+    assert not path.exists()
+    Workspace.create(path, blob_slide).close()
+    with pytest.raises(InvalidArgumentError, match=r"^Workspace: .*" + re.escape(repr(value))):
+        Workspace.open(path, pixel_size_um=value)
+
+
+def test_clear_pixel_size_refused_during_long_call(blob_slide, tmp_path):
+    from slideio_processor import Operation, Output, PipelineSpec, StageDefinition
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class Blocking(Operation):
+        name = "test.clear_pixel_size_refused_during_long_call"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            started.set()
+            release.wait(60)
+            return tile.mean(axis=2, dtype=numpy.float32)
+
+    errors = []
+    ws = Workspace.create(tmp_path / "ws", blob_slide, pixel_size_um=0.25)
+    try:
+        ws.declare_raster("out", "float32")
+        ws.declare_stage(StageDefinition("python", PipelineSpec().add(Blocking), writes_raster="out"))
+
+        def run():
+            try:
+                ws.run_stage("python")
+            except BaseException as error:  # noqa: B036
+                errors.append(error)
+
+        t = threading.Thread(target=run)
+        t.start()
+        try:
+            assert started.wait(60)
+            with pytest.raises(InvalidArgumentError, match="^Workspace: cannot clear the pixel size while a stage run"):
+                ws.clear_pixel_size()
+            assert ws.pixel_size_overridden is True
+        finally:
+            release.set()
+            t.join(60)
+        assert not t.is_alive() and not errors
+        ws.clear_pixel_size()
+        assert ws.pixel_size_overridden is False
+    finally:
+        ws.close()
+
+
+def test_pixel_size_closed_workspace_refused(blob_slide, tmp_path):
+    ws = Workspace.create(tmp_path / "ws", blob_slide, pixel_size_um=0.25)
+    ws.close()
+    with pytest.raises(IoError):
+        ws.pixel_size_um
+    with pytest.raises(IoError):
+        ws.pixel_size_overridden
+    with pytest.raises(IoError):
+        ws.clear_pixel_size()

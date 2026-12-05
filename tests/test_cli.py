@@ -103,3 +103,31 @@ def test_module_entry_point():
                           capture_output=True, text=True)
     assert done.returncode == 0
     assert "run" in done.stdout
+
+
+def _pixel_sizes(out):
+    lines = [x for x in (out / "nuclei.csv").read_text(encoding="utf-8").splitlines() if not x.startswith("#")]
+    header = lines[0].split(",")
+    rows = [x.split(",") for x in lines[1:]]
+    return [float(r[header.index("boundingBox.width.um")]) / float(r[header.index("bbox_width")]) for r in rows]
+
+
+def test_run_pixel_size_flags(tmp_path, pipeline_path, dpi_slide, capsys):
+    args = _args(tmp_path, pipeline_path, dpi_slide, "ws", "out", "--quiet", "--pixel-size-um", "0.25")
+    assert main(args) == 0
+    assert _pixel_sizes(tmp_path / "out") == pytest.approx([0.25] * 9)
+    args = _args(tmp_path, pipeline_path, dpi_slide, "ws", "out2", "--quiet", "--slide-pixel-size")
+    assert main(args) == 0
+    assert _pixel_sizes(tmp_path / "out2") == pytest.approx([352.78] * 9, rel=1e-3)
+    capsys.readouterr()
+    both = _args(tmp_path, pipeline_path, dpi_slide, "ws", "out3", "--pixel-size-um", "0.25", "--slide-pixel-size")
+    with pytest.raises(SystemExit) as exit_info:
+        main(both)
+    assert exit_info.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_run_pixel_size_invalid_exits_1(tmp_path, pipeline_path, blob_slide, capsys):
+    args = _args(tmp_path, pipeline_path, blob_slide, "ws", "out", "--quiet", "--pixel-size-um=-2")
+    assert main(args) == 1
+    assert "InvalidArgumentError" in capsys.readouterr().err

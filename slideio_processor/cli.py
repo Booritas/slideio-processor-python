@@ -35,6 +35,12 @@ def _build_parser():
     run.add_argument("--workspace", required=True, help="workspace directory")
     run.add_argument("--out", required=True, help="directory the exports are written to")
     run.add_argument("--slide-id", default="", help="identifier carried by the CSV and GeoJSON exports")
+    pixel_size = run.add_mutually_exclusive_group()
+    pixel_size.add_argument("--pixel-size-um", type=float, metavar="MICRONS",
+                            help="level-0 pixel size in micrometres, stored in the workspace "
+                                 "(overrides the slide's own)")
+    pixel_size.add_argument("--slide-pixel-size", action="store_true",
+                            help="clear a stored pixel size override and use the slide's own")
     run.add_argument("--quiet", action="store_true", help="print no progress")
     return parser
 
@@ -42,7 +48,8 @@ def _build_parser():
 def _run(args):
     pipeline = PipelineFile.load(args.pipeline)
     slide_run = SlideRun(pipeline, args.slide, args.workspace, args.out,
-                         scene=args.scene, slide_id=args.slide_id)
+                         scene=args.scene, slide_id=args.slide_id,
+                         pixel_size_um=args.pixel_size_um, slide_pixel_size=args.slide_pixel_size)
     result = slide_run.run(progress=None if args.quiet else _Progress(sys.stderr))
     for stage in result.stages:
         if stage.ran:
