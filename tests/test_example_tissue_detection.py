@@ -52,6 +52,12 @@ def test_pixel_size_option_overrides_the_slide(example, slide, tmp_path, capsys)
         assert ws.pixel_size_um == pytest.approx(0.5)
 
 
+@pytest.mark.parametrize("value", ["nan", "inf", "0", "-1"])
+def test_pixel_size_option_rejects_unusable_values(example, slide, tmp_path, value):
+    with pytest.raises(SystemExit, match="--pixel-size-um must be positive and finite"):
+        example.main(_argv(slide, tmp_path, f"--pixel-size-um={value}"))
+
+
 def test_reused_workspace_drops_old_override(example, calibrated_slide, tmp_path, capsys):
     from slideio_processor import Workspace
 
@@ -83,7 +89,9 @@ def test_anisotropic_implausible_slide_has_no_pixel_size(example, slide, tmp_pat
     Image.open(slide).save(path, dpi=(72, 96))
     example.main(_argv(path, tmp_path))
     captured = capsys.readouterr()
-    assert "pixel size: none (the slide reports none)" in captured.out
+    assert "pixel size: none (the slide has no usable pixel size)" in captured.out
+    assert "the slide reports no usable pixel size: --min-area-mm2 is ignored" in captured.err
+    assert "implausible" not in captured.err
     assert "follow the slide's reported value" not in captured.err
     assert "no micrometre columns" in captured.err
 

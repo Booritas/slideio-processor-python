@@ -1,5 +1,6 @@
 """The slideio-processor command line: `slideio-processor run`."""
 import argparse
+import math
 import sys
 import threading
 
@@ -25,6 +26,17 @@ class _Progress:
             print(f"{name}: {decile * 10}%", file=self._stream, flush=True)
 
 
+def _pixel_size_um(text):
+    """argparse type of --pixel-size-um: a finite number above 0."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--pixel-size-um must be a number, got {text!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"--pixel-size-um must be a finite number above 0, got {text!r}")
+    return value
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="slideio-processor")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -36,7 +48,7 @@ def _build_parser():
     run.add_argument("--out", required=True, help="directory the exports are written to")
     run.add_argument("--slide-id", default="", help="identifier carried by the CSV and GeoJSON exports")
     pixel_size = run.add_mutually_exclusive_group()
-    pixel_size.add_argument("--pixel-size-um", type=float, metavar="MICRONS",
+    pixel_size.add_argument("--pixel-size-um", type=_pixel_size_um, metavar="MICRONS",
                             help="level-0 pixel size in micrometres, stored in the workspace "
                                  "(overrides the slide's own)")
     pixel_size.add_argument("--slide-pixel-size", action="store_true",

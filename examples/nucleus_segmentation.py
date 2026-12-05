@@ -33,6 +33,8 @@ and writes:
   <out>/nuclei_pipeline.json
                          both stages and the exports as a pipeline file, to run on other
                          slides with `slideio-processor run --pipeline ... --slide ...`
+                         (the pixel size is not in the file: if this script printed
+                         `pixel size: <v> um (override)`, add `--pixel-size-um <v>`)
   <out>/nuclei_overlay.png
                          (with --overlay and --roi, needs Pillow) the nuclei drawn over
                          the region of interest
@@ -518,6 +520,7 @@ def build_parser():
     return parser
 
 
+# Twin of workspace_pixel_size and slide_own_pixel_um in tissue_detection.py: keep them in step.
 def workspace_pixel_size(scene, pixel_um):
     """pixel_um when it differs from the pixel size the slide itself reports, else None: the
     value to pass to Workspace as pixel_size_um, so its exports use the size used here. The
@@ -557,8 +560,8 @@ def main(argv=None):
         raise SystemExit("--overlay needs --roi: a whole-slide overlay of every nucleus is not readable")
 
     if args.pixel_size_um is not None:
-        if args.pixel_size_um <= 0:
-            raise SystemExit(f"--pixel-size-um must be positive, got {args.pixel_size_um}")
+        if not math.isfinite(args.pixel_size_um) or args.pixel_size_um <= 0:
+            raise SystemExit(f"--pixel-size-um must be positive and finite, got {args.pixel_size_um}")
         pixel_um = args.pixel_size_um
     else:
         pixel_um = pixel_size_um(scene)
@@ -581,12 +584,12 @@ def main(argv=None):
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
         ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
                             pixel_size_um=override)
-        if override is None and ws.pixel_size_overridden:
-            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
     else:
         ws = Workspace.create(args.workspace, scene, scene=args.scene, pixel_size_um=override)
 
     with ws:
+        if override is None and ws.pixel_size_overridden:
+            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
         for definition in definitions:
             ws.declare_layer(definition.writes_layers[0])
             # Unchanged parameters keep an earlier run; changed ones replace the stage and

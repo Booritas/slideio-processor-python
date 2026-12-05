@@ -9,6 +9,8 @@ segment.tissue_detect, at a coarse pyramid level, and writes:
   <out>/tissue_pipeline.json
                          the same stage as a pipeline file, to run on other slides with
                          `slideio-processor run --pipeline ... --slide ...`
+                         (the pixel size is not in the file: if this script printed
+                         `pixel size: <v> um (override)`, add `--pixel-size-um <v>`)
   <out>/tissue_overlay.png
                          (with --overlay, needs Pillow) the regions drawn over a
                          thumbnail of the scene
@@ -104,6 +106,7 @@ def pixel_size_um(scene):
     return width_um if 0 < width_um <= MAX_PIXEL_UM else None
 
 
+# Twin of the own-size expression in nucleus_segmentation.py workspace_pixel_size: keep in step.
 def slide_own_pixel_um(scene):
     """The pixel size the slide reports for the workspace: the level-0 width in micrometres
     when x and y agree and it is above 0, else 0."""
@@ -111,6 +114,7 @@ def slide_own_pixel_um(scene):
     return x if x > 0 and math.isclose(x, y, rel_tol=1e-6) else 0.0
 
 
+# Twin of workspace_pixel_size in nucleus_segmentation.py: keep them in step.
 def workspace_pixel_size(scene, pixel_um):
     """pixel_um when it differs from the pixel size the slide itself reports, else None: the
     value to pass to Workspace as pixel_size_um, so its exports use the size used here. The
@@ -246,8 +250,8 @@ def main(argv=None):
 
     level = args.level if args.level is not None else choose_level(scene, args.downsample)
     if args.pixel_size_um is not None:
-        if args.pixel_size_um <= 0:
-            raise SystemExit(f"--pixel-size-um must be positive, got {args.pixel_size_um}")
+        if not math.isfinite(args.pixel_size_um) or args.pixel_size_um <= 0:
+            raise SystemExit(f"--pixel-size-um must be positive and finite, got {args.pixel_size_um}")
         pixel_um = args.pixel_size_um
     else:
         pixel_um = pixel_size_um(scene)
@@ -263,12 +267,13 @@ def main(argv=None):
     else:
         reported = scene.resolution[0] * 1e6
         own = slide_own_pixel_um(scene)
-        what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
+        what = (f"an implausible pixel size ({reported:g} um)" if own > 0
+                else "no usable pixel size")
         if own > 0:
             print(f"pixel size: {own:g} um (from the slide, implausible; not used for the "
                   f"size filters)", flush=True)
         else:
-            print("pixel size: none (the slide reports none)", flush=True)
+            print("pixel size: none (the slide has no usable pixel size)", flush=True)
         print(f"the slide reports {what}: --min-area-mm2 is ignored; pass --pixel-size-um "
               f"to set it", file=sys.stderr)
         if own > 0:
@@ -286,12 +291,12 @@ def main(argv=None):
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
         ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
                             pixel_size_um=override)
-        if override is None and ws.pixel_size_overridden:
-            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
     else:
         ws = Workspace.create(args.workspace, scene, scene=args.scene, pixel_size_um=override)
 
     with ws:
+        if override is None and ws.pixel_size_overridden:
+            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
         ws.declare_layer(LAYER)
         # Unchanged parameters keep an earlier run; changed ones replace the stage and
         # mark it stale, so run_stage below recomputes it.

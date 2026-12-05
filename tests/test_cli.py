@@ -127,7 +127,10 @@ def test_run_pixel_size_flags(tmp_path, pipeline_path, dpi_slide, capsys):
     assert "not allowed with" in capsys.readouterr().err
 
 
-def test_run_pixel_size_invalid_exits_1(tmp_path, pipeline_path, blob_slide, capsys):
-    args = _args(tmp_path, pipeline_path, blob_slide, "ws", "out", "--quiet", "--pixel-size-um=-2")
-    assert main(args) == 1
-    assert "InvalidArgumentError" in capsys.readouterr().err
+@pytest.mark.parametrize("value", ["-2", "0", "nan", "inf", "-inf", "abc"])
+def test_run_pixel_size_invalid_exits_2(tmp_path, pipeline_path, blob_slide, capsys, value):
+    args = _args(tmp_path, pipeline_path, blob_slide, "ws", "out", "--quiet", f"--pixel-size-um={value}")
+    with pytest.raises(SystemExit) as exit_info:
+        main(args)
+    assert exit_info.value.code == 2
+    assert "--pixel-size-um" in capsys.readouterr().err

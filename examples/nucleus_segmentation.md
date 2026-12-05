@@ -286,6 +286,11 @@ slideio-processor run --pipeline out/nuclei_pipeline.json --slide other.svs ...
 The pixel parameters in it were computed for the first slide's pixel size. Regenerate the
 file for slides scanned at a different resolution.
 
+The pixel size is not in the pipeline file; it lives in the workspace. If the script printed
+`pixel size: <v> um (override)`, pass the same value with `--pixel-size-um <v>`. Otherwise
+the micrometre values of the CSV and GeoJSON follow the new slide's metadata, while the
+pipeline's pixel parameters assume <v>.
+
 ## 9. Troubleshooting
 
 | Symptom | Likely cause | What to try |
