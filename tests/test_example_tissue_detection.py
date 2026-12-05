@@ -96,6 +96,21 @@ def test_anisotropic_implausible_slide_has_no_pixel_size(example, slide, tmp_pat
     assert "no micrometre columns" in captured.err
 
 
+def test_slide_without_tissue_reports_zero_regions(example, tmp_path, capsys):
+    """An all-white slide finds no tissue: the run reports 0 regions and still writes the
+    exports, instead of failing on the empty layer's summary."""
+    from PIL import Image
+
+    path = tmp_path / "blank.tif"
+    Image.new("RGB", (1200, 1200), (255, 255, 255)).save(path, dpi=(25400, 25400))
+    example.main(_argv(path, tmp_path))
+    out = capsys.readouterr().out
+    assert "0 tissue regions" in out
+    assert "total tissue area" not in out
+    for name in ("tissue.geojson", "tissue.csv", "tissue_pipeline.json"):
+        assert (tmp_path / "out" / name).is_file()
+
+
 def test_slide_own_pixel_um_helper(example):
     class Scene:
         def __init__(self, resolution):

@@ -309,10 +309,12 @@ def main(argv=None):
         print(file=sys.stderr)
         print(f"stage {result.name}: {result.objects_written} regions written")
 
-        summary = ws.summary(layer=LAYER, measurements=["area"])
-        area = summary.measurements["area"]
+        # Every measurement the layer has: an empty layer has none, so asking for "area" by
+        # name would be refused when no tissue was found.
+        summary = ws.summary(layer=LAYER)
         print(f"{summary.count} tissue regions")
         if summary.count:
+            area = summary.measurements["area"]
             total_px = area.mean * area.count
             print(f"total tissue area: {total_px:,.0f} level-0 px", end="")
             if pixel_um is not None:
