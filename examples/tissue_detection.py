@@ -257,8 +257,15 @@ def main(argv=None):
     else:
         reported = scene.resolution[0] * 1e6
         what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
+        if reported > 0:
+            print(f"pixel size: {reported:g} um (from the slide, implausible; not used for the "
+                  f"size filters)", flush=True)
+        else:
+            print("pixel size: none (the slide reports none)", flush=True)
         print(f"the slide reports {what}: --min-area-mm2 is ignored; pass --pixel-size-um "
               f"to set it", file=sys.stderr)
+        print("the micrometre columns of the CSV and GeoJSON follow the slide's reported value "
+              "(implausible or absent); --pixel-size-um fixes both", file=sys.stderr)
         if args.min_hole_area_um2 > 0:
             print(f"the slide reports {what}: --min-hole-area-um2 is ignored", file=sys.stderr)
 
