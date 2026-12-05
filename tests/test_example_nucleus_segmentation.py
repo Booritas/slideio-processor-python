@@ -212,3 +212,97 @@ def test_runs_end_to_end_on_stained_slide(example, stained_slide, tmp_path, meth
     expected = "pixel.threshold_" + method.replace("-", "_")
     assert names[2:3] == [expected]
     assert sum(name.startswith("pixel.threshold_") for name in names) == 1
+
+
+@pytest.fixture
+def calibrated_slide(stained_slide, tmp_path):
+    """The stained slide as a TIFF at 25400 dpi, which the slide reports as 1 um per pixel."""
+    from PIL import Image
+
+    path = tmp_path / "calibrated.tif"
+    Image.open(stained_slide).save(path, dpi=(25400, 25400))
+    return path
+
+
+def _csv_um2_and_areas(out, ws_path):
+    """The CSV's area.um2 column and the stored pixel areas, each sorted."""
+    from slideio_processor import Workspace
+
+    with open(os.path.join(out, "nuclei.csv"), encoding="utf-8") as f:
+        lines = [line for line in f.read().splitlines() if not line.startswith("#")]
+    header = lines[0].split(",")
+    um2 = sorted(float(line.split(",")[header.index("area.um2")]) for line in lines[1:])
+    with Workspace.open_read_only(ws_path) as ws:
+        areas = sorted(o.measurements["area"] for o in ws.objects(layer="nuclei"))
+    return um2, areas
+
+
+@pytest.fixture
+def large_stained_slide(tmp_path):
+    """A 72 dpi PNG (reported as 353 um per pixel, so the script assumes 0.25 um) with a
+    1100x1100 px tissue square, above the tissue stage's 0.05 mm2 minimum at 0.25 um, and 16
+    nuclei of radius 16 px (8 um)."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (1200, 1200), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 50, 1149, 1149), fill=(240, 190, 215))
+    for i in range(4):
+        for j in range(4):
+            cx, cy = 200 + 267 * i, 200 + 267 * j
+            draw.ellipse((cx - 16, cy - 16, cx + 16, cy + 16), fill=(70, 40, 120))
+    path = tmp_path / "large.png"
+    image.save(path)
+    return path
+
+
+def test_override_passed_for_implausible_slide(example, large_stained_slide, tmp_path):
+    from slideio_processor import Workspace
+
+    ws_path, out = tmp_path / "ws", tmp_path / "out"
+    example.main([str(large_stained_slide), "--workspace", str(ws_path), "--out", str(out)])
+    um2, areas = _csv_um2_and_areas(out, ws_path)
+    assert areas and len(um2) == len(areas)
+    assert um2 == pytest.approx([area * 0.0625 for area in areas])
+    with Workspace.open_read_only(ws_path) as ws:
+        assert ws.pixel_size_overridden
+        assert ws.pixel_size_um == pytest.approx(0.25)
+
+
+def test_no_override_for_calibrated_slide(example, calibrated_slide, tmp_path):
+    from slideio_processor import Workspace
+
+    ws_path = tmp_path / "ws"
+    example.main([str(calibrated_slide), "--workspace", str(ws_path), "--out", str(tmp_path / "out")])
+    with Workspace.open_read_only(ws_path) as ws:
+        assert not ws.pixel_size_overridden
+        assert ws.pixel_size_um == pytest.approx(1.0)
+
+
+def test_reused_workspace_drops_old_override(example, calibrated_slide, tmp_path, capsys):
+    from slideio_processor import Workspace
+
+    ws_path, out = tmp_path / "ws", tmp_path / "out"
+    base = [str(calibrated_slide), "--workspace", str(ws_path), "--out", str(out)]
+    example.main(base + ["--pixel-size-um", "0.5"])
+    assert "pixel size: 0.5 um (override)" in capsys.readouterr().out
+    with Workspace.open_read_only(ws_path) as ws:
+        assert ws.pixel_size_overridden
+    example.main(base)
+    assert "pixel size: 1 um (from the slide)" in capsys.readouterr().out
+    um2, areas = _csv_um2_and_areas(out, ws_path)
+    assert areas and um2 == pytest.approx(areas)
+    with Workspace.open_read_only(ws_path) as ws:
+        assert not ws.pixel_size_overridden
+
+
+def test_workspace_pixel_size_helper(example):
+    class Scene:
+        def __init__(self, resolution):
+            self.resolution = resolution
+
+    assert example.workspace_pixel_size(Scene((0.25e-6, 0.25e-6)), 0.25) is None
+    assert example.workspace_pixel_size(Scene((0.25e-6, 0.25e-6)), 0.5) == 0.5
+    assert example.workspace_pixel_size(Scene((0.0, 0.0)), 0.25) == 0.25         # uncalibrated
+    assert example.workspace_pixel_size(Scene((0.25e-6, 0.5e-6)), 0.25) == 0.25  # x and y disagree
+    assert example.workspace_pixel_size(Scene((0.25e-6, 0.25e-6)), None) is None

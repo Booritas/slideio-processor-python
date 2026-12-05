@@ -93,6 +93,12 @@ reads as 353 or 265 µm per pixel, which would turn every nucleus into a fractio
 and find nothing. If the warning appears, pass the real value (for example
 `--pixel-size-um 0.25` for a 40x scan, or about 0.5 for 20x).
 
+The script prints the size it uses, as `pixel size: <v> um (from the slide)` or
+`(override)`. When that size differs from what the slide reports, the script gives it to
+the workspace as its pixel size, so the micrometre values of `nuclei.csv`, the GeoJSON
+and the TIFF tags are the same as on the console. A reused workspace that holds an
+earlier override drops it when the slide's own size is in use.
+
 ## 4. Output
 
 Everything goes to `--out`, which is created if it is missing.
@@ -100,7 +106,7 @@ Everything goes to `--out`, which is created if it is missing.
 | File | Contents |
 |---|---|
 | `nuclei.geojson` | One polygon per nucleus in level-0 pixel coordinates. QuPath and slideio-view can import it. |
-| `nuclei.csv` | One row per nucleus with area and perimeter, plus micrometre values when the slide reports its pixel size |
+| `nuclei.csv` | One row per nucleus with area and perimeter, plus micrometre values, from the pixel size printed on the console |
 | `nuclei_pipeline.json` | Both stages and both exports as a pipeline file, to run on other slides (see [section 8](#8-reusing-the-settings-on-other-slides)) |
 | `nuclei_overlay.png` | Written with `--overlay` (which needs `--roi`). Green outlines over the region, scaled to at most 2000 px wide. Fluorescence shows the nuclear channel in grey, stretched to its 99.5th percentile. |
 
@@ -320,7 +326,7 @@ python examples/nucleus_segmentation.py TCGA-AO-A0J2-01A-01-BSA.tif --workspace 
 | `--workspace` | required | Workspace directory; created or reused |
 | `--out` | required | Output directory |
 | `--roi x,y,w,h` | all the tissue | Region in level-0 pixels |
-| `--pixel-size-um` | the slide's, else 0.25 | Level-0 pixel width in µm |
+| `--pixel-size-um` | the slide's, else 0.25 | Level-0 pixel width in µm; also used for the micrometre values of the exports |
 | `--mode` | by channel count | `brightfield` or `fluorescence` |
 | `--threshold-method` | `multi-otsu` / `adaptive` | `fixed`, `otsu`, `multi-otsu`, `percentile`, `adaptive` |
 | `--threshold-value` | 0.3 (brightfield fixed) | Cut-off for `fixed` |

@@ -518,6 +518,17 @@ def build_parser():
     return parser
 
 
+def workspace_pixel_size(scene, pixel_um):
+    """pixel_um when it differs from the pixel size the slide itself reports, else None: the
+    value to pass to Workspace as pixel_size_um, so its exports use the size used here. The
+    slide's own value is the level-0 width when x and y agree and it is above 0, else 0."""
+    if pixel_um is None:
+        return None
+    x, y = scene.resolution[0] * 1e6, scene.resolution[1] * 1e6
+    own = x if x > 0 and math.isclose(x, y, rel_tol=1e-6) else 0.0
+    return None if math.isclose(pixel_um, own, rel_tol=1e-9) else pixel_um
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
 
@@ -558,6 +569,9 @@ def main(argv=None):
                   f"pass --pixel-size-um to set it", file=sys.stderr)
             pixel_um = ASSUMED_PIXEL_UM
 
+    override = workspace_pixel_size(scene, pixel_um)
+    print(f"pixel size: {pixel_um:g} um ({'override' if override is not None else 'from the slide'})",
+          flush=True)
     threshold = resolve_threshold(args, mode, dtype, pixel_um)
     print(f"threshold: {describe_threshold(*threshold)}", flush=True)
     tissue_minimum_px = int(0.05 * 1e6 / (pixel_um * pixel_um))     # 0.05 mm^2
@@ -565,9 +579,12 @@ def main(argv=None):
                    nuclei_stage(roi, pixel_um, args, mode, channel, threshold)]
 
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
-        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene)
+        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
+                            pixel_size_um=override)
+        if override is None and ws.pixel_size_overridden:
+            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
     else:
-        ws = Workspace.create(args.workspace, scene, scene=args.scene)
+        ws = Workspace.create(args.workspace, scene, scene=args.scene, pixel_size_um=override)
 
     with ws:
         for definition in definitions:

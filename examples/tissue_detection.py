@@ -51,6 +51,7 @@ covered by the deployment's HIPAA Security Rule and GDPR controls, and choose a
 """
 
 import argparse
+import math
 import os
 import sys
 
@@ -101,6 +102,17 @@ def pixel_size_um(scene):
     plausible one."""
     width_um = scene.resolution[0] * 1e6
     return width_um if 0 < width_um <= MAX_PIXEL_UM else None
+
+
+def workspace_pixel_size(scene, pixel_um):
+    """pixel_um when it differs from the pixel size the slide itself reports, else None: the
+    value to pass to Workspace as pixel_size_um, so its exports use the size used here. The
+    slide's own value is the level-0 width when x and y agree and it is above 0, else 0."""
+    if pixel_um is None:
+        return None
+    x, y = scene.resolution[0] * 1e6, scene.resolution[1] * 1e6
+    own = x if x > 0 and math.isclose(x, y, rel_tol=1e-6) else 0.0
+    return None if math.isclose(pixel_um, own, rel_tol=1e-9) else pixel_um
 
 
 def tissue_stage(level, mode, saturation, intensity_threshold, closing_radius, minimum_area_px,
@@ -233,6 +245,10 @@ def main(argv=None):
         pixel_um = args.pixel_size_um
     else:
         pixel_um = pixel_size_um(scene)
+    override = workspace_pixel_size(scene, pixel_um)
+    if pixel_um is not None:
+        print(f"pixel size: {pixel_um:g} um ({'override' if override is not None else 'from the slide'})",
+              flush=True)
     minimum_area_px = 0
     minimum_hole_area_px = 0
     if pixel_um is not None:
@@ -250,9 +266,12 @@ def main(argv=None):
                              args.closing_radius, minimum_area_px,
                              args.simplify_tolerance, minimum_hole_area_px)
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
-        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene)
+        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
+                            pixel_size_um=override)
+        if override is None and ws.pixel_size_overridden:
+            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
     else:
-        ws = Workspace.create(args.workspace, scene, scene=args.scene)
+        ws = Workspace.create(args.workspace, scene, scene=args.scene, pixel_size_um=override)
 
     with ws:
         ws.declare_layer(LAYER)
