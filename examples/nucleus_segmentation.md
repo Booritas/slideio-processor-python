@@ -1,0 +1,342 @@
+# nucleus_segmentation.py — user manual
+
+`nucleus_segmentation.py` finds cell nuclei in a whole-slide image with slideio-processor and
+writes them as polygons and as a table of measurements. It handles both kinds of slide:
+
+- **brightfield**: H&E, where nuclei are stained by hematoxylin;
+- **fluorescence**: nuclei come from a nuclear stain channel such as DAPI or Hoechst.
+
+It uses only the library's built-in operations. The chain runs tile by tile on all cores. A
+nucleus that crosses a tile seam is still delivered whole, and the result is the same at
+every tile size.
+
+> **Data protection.** Slide paths and the slide id end up in logs and export files. Keep
+> them in storage covered by your deployment's HIPAA Security Rule and GDPR controls, and
+> choose a `--slide-id` that does not identify a patient.
+
+---
+
+## 1. Requirements
+
+- The `slideio` wheel the package pins (2.11.1), then the `slideio-processor` wheel; see the
+  repository's README for how to install them.
+- Pillow, only for `--overlay`.
+- NumPy, which comes with `slideio`.
+
+## 2. Quick start
+
+Try a small region first. A full-resolution run over a whole 40x slide reads every pixel
+once and takes minutes.
+
+```
+# H&E slide, a 1000 x 1000 region, with an overlay picture
+python examples/nucleus_segmentation.py slide.svs --workspace ws --out out \
+    --roi 2200,4500,1000,1000 --overlay
+
+# Fluorescence slide; the DAPI/Hoechst channel is found by name
+python examples/nucleus_segmentation.py fluorescence.qptiff --workspace ws --out out \
+    --roi 6000,6000,1000,1000 --overlay
+
+# The whole tissue of the slide (no --roi, so no overlay)
+python examples/nucleus_segmentation.py slide.svs --workspace ws --out out
+```
+
+Open `out/nuclei_overlay.png` and check that the green outlines follow the nuclei. Then drop
+`--roi` to process the whole slide.
+
+## 3. What the script does
+
+The script runs two **stages** in one **workspace**.
+
+| Stage | Level | What it does |
+|---|---|---|
+| `tissue` | the first level that is at least 32x downsampled | `segment.tissue_detect`. Brightfield uses saturation 0.07; fluorescence uses a triangle cut-off. Regions smaller than 0.05 mm² are dropped. |
+| `nuclei` | full resolution (level 0) | The chain below, run only on tiles inside the tissue regions |
+
+The `nuclei` chain:
+
+| # | Operation | Brightfield | Fluorescence | Purpose |
+|---|---|---|---|---|
+| 1 | `pixel.stain_deconvolution` | ✔ | — | Splits RGB into hematoxylin and eosin optical density (Ruifrok & Johnston) |
+| 2 | `pixel.gaussian_blur` (σ = 1) | ✔ | ✔ (the nuclear channel only) | Light smoothing |
+| 3 | `pixel.threshold_*` | ✔ | ✔ | Marks nucleus pixels; see [section 5](#5-choosing-the-threshold) |
+| 4 | `pixel.fill_holes` | ✔ | ✔ | Fills pale nuclear centres |
+| 5 | `pixel.morph_open` (ellipse) | ✔ | ✔ | Removes specks, thin lines and spurs |
+| 6 | `pixel.remove_large_objects` | ✔ (unless `--keep-large-areas`) | ✔ | Removes areas too large to be a nucleus (or a clump); see [section 6.2](#62-large-areas) |
+| 7 | `pixel.distance_transform` | ✔ | ✔ | Gives a peak inside each nucleus and a dip where two touch |
+| 8 | `segment.watershed` | ✔ | ✔ | One marker per peak, which splits touching nuclei at the dips. It measures area and perimeter. |
+
+### 3.1 Mode
+
+`--mode` picks `brightfield` or `fluorescence`. Without it, a 3-channel scene counts as
+brightfield and any other channel count as fluorescence. A 3-channel fluorescence slide
+therefore needs `--mode fluorescence`. Brightfield mode refuses a scene that does not have 3
+channels.
+
+In fluorescence mode the nuclei come from one channel:
+
+- `--nuclear-channel` names it, as an index (`0`) or a channel name (`DAPI`, case-insensitive).
+- Without it, the script uses the single channel whose name contains "DAPI" or "Hoechst".
+  If there is no such channel, or more than one, it stops and lists the channels.
+
+### 3.2 Pixel size
+
+All size options are in micrometres, and the script converts them to pixels using the
+level-0 pixel size:
+
+1. `--pixel-size-um`, when given;
+2. otherwise the size the slide reports, if that is above 0 and at most 20 µm;
+3. otherwise 0.25 µm, with a warning on stderr.
+
+The 20 µm limit exists because plain TIFF files often carry a 72 or 96 dpi default. That
+reads as 353 or 265 µm per pixel, which would turn every nucleus into a fraction of a pixel
+and find nothing. If the warning appears, pass the real value (for example
+`--pixel-size-um 0.25` for a 40x scan, or about 0.5 for 20x).
+
+## 4. Output
+
+Everything goes to `--out`, which is created if it is missing.
+
+| File | Contents |
+|---|---|
+| `nuclei.geojson` | One polygon per nucleus in level-0 pixel coordinates. QuPath and slideio-view can import it. |
+| `nuclei.csv` | One row per nucleus with area and perimeter, plus micrometre values when the slide reports its pixel size |
+| `nuclei_pipeline.json` | Both stages and both exports as a pipeline file, to run on other slides (see [section 8](#8-reusing-the-settings-on-other-slides)) |
+| `nuclei_overlay.png` | Written with `--overlay` (which needs `--roi`). Green outlines over the region, scaled to at most 2000 px wide. Fluorescence shows the nuclear channel in grey, stretched to its 99.5th percentile. |
+
+Console output looks like this (the numbers are illustrative):
+
+```
+mode: brightfield
+threshold: multi-otsu, 3 classes, cut 2
+stage tissue: 3 objects written
+stage nuclei: 380 objects written
+380 nuclei
+area: mean 31.2 um^2, min 5.1, max 140.6
+density: 6,080 nuclei per mm^2 of the region
+wrote out/nuclei.geojson, nuclei.csv, nuclei_pipeline.json
+wrote out/nuclei_overlay.png
+```
+
+Progress (`nuclei: 42.0% (120/286 tiles)`) goes to stderr. The density line appears only
+with `--roi`.
+
+## 5. Choosing the threshold
+
+The threshold decides which pixels are nucleus. It matters more than any other setting.
+`--threshold-method` picks one of five methods:
+
+| Method | Cut-off | Options |
+|---|---|---|
+| `fixed` | One given value for the whole slide | `--threshold-value`, or `--hematoxylin-threshold` (brightfield, optical density) / `--nuclear-threshold` (fluorescence, pixel units) |
+| `otsu` | Otsu's cut-off over the slide's histogram, two classes | — |
+| `multi-otsu` | Otsu with several classes, cut at one class boundary | `--threshold-classes` (2–5, default 3), `--threshold-cut` (1 to classes−1, default the top boundary) |
+| `percentile` | The value below which the given share of pixels lies | `--threshold-percentile` (0–100, default 75) |
+| `adaptive` | Each pixel against the mean of the window around it | `--threshold-offset` (fluorescence also accepts `--nuclear-offset`) |
+
+**Defaults:** `multi-otsu` in brightfield, `adaptive` in fluorescence. Giving a value
+(`--threshold-value`, `--hematoxylin-threshold` or `--nuclear-threshold`) selects `fixed` by
+itself.
+
+### 5.1 Details per method
+
+- **fixed**
+  - In brightfield the value is the hematoxylin optical density of a nucleus pixel. Without
+    a value it is 0.3.
+  - In fluorescence it is in the channel's pixel units, and a value is required.
+- **otsu, multi-otsu, percentile** (the histogram methods)
+  - They count the blurred values over the whole region processed, in 1024 bins over a
+    fixed range: 0–4 optical density for hematoxylin, or 0 to the channel type's maximum in
+    fluorescence (255 for 8-bit, 65535 for 16-bit).
+  - Fluorescence channels of other types (float, 32-bit) have no known range. Use `fixed` or
+    `adaptive` for them.
+- **multi-otsu**
+  - With 3 classes the histogram splits into background, stroma or cytoplasm, and nuclei.
+  - The default cut (the top one, 2) keeps the darkest class, so stroma stays apart from
+    nuclei.
+  - `--threshold-cut 1` would keep stroma too.
+- **percentile**
+  - `--threshold-percentile 75` keeps the top 25 % of pixels.
+  - It assumes the nuclei cover about that share of the region.
+- **adaptive**
+  - A pixel counts as nucleus when it is brighter (fluorescence) or denser (brightfield)
+    than the mean of its window by the offset.
+  - Window: the largest nucleus in fluorescence, twice that in brightfield, at most 1025 px.
+  - Default offset: 0.2 optical density in brightfield. In fluorescence it is 2 % of the
+    channel type's range: 5 for 8-bit, 1311 for 16-bit.
+  - A local cut-off keeps packed nuclei apart: where cells crowd, the space between nuclei is
+    often brighter than the nuclei of sparse tissue.
+
+### 5.2 Which method to use (brightfield)
+
+No single fixed hematoxylin value fits every slide. On the 14 MoNuSeg images (1000 × 1000
+crops, 0.25 µm pixels), the best fixed value ranges from 0.4 to 1.0. Estimating the cut-off
+from the slide's own histogram does better:
+
+| Method | Mean F1 (14 images) | TCGA-AO-A0J2 (stroma-heavy) |
+|---|---|---|
+| Best fixed value, chosen per image | 0.844 | 0.80 |
+| `percentile` 75 | 0.829 | 0.78 |
+| `otsu` (2 classes) | 0.809 | 0.64 |
+| `multi-otsu`, 3 classes, top cut (default) | 0.802 | 0.79 |
+| One fixed value (1.0) for all | 0.455 | 0.80 |
+| One fixed value (0.3) for all | ≈ 0.1 | — |
+
+The methods fail in different places:
+
+- **2-class Otsu** cuts between background and stroma where the stroma holds much stain, so
+  the stroma becomes "nucleus".
+- **3-class Otsu** over-shoots on images with little stroma and loses faint nuclei.
+- **Percentile** assumes a nuclear fraction.
+
+Check the choice on an overlay of a few regions per staining batch.
+
+### 5.3 Invalid combinations
+
+The script stops with a message, rather than ignoring an option, when:
+
+- an option belongs to another method, for example `--threshold-classes` with `percentile`,
+  or `--threshold-offset` with `otsu`;
+- an option belongs to the other mode: `--hematoxylin-threshold` in fluorescence, or
+  `--nuclear-threshold`, `--nuclear-offset` or `--nuclear-channel` in brightfield;
+- two spellings of the same setting are both given, for example `--threshold-value` and
+  `--hematoxylin-threshold`;
+- a value is out of range: classes outside 2–5, a cut outside 1 to classes−1, or a
+  percentile outside 0–100.
+
+## 6. Size options
+
+Three sizes in micrometres set every pixel parameter of the chain:
+
+| Option | Default | Effect |
+|---|---|---|
+| `--nucleus-diameter-um` | 3 | Diameter of the smaller nuclei to find. It sets the opening (narrower objects are removed), the hole size filled, and how close two watershed seeds may be. |
+| `--max-nucleus-size-um` | 15 | Largest width or height of a nucleus. It sets the large-area removal, the watershed marker spacing and the adaptive window. |
+| `--min-area-um2` | 5 | Nuclei smaller than this are dropped. |
+
+### 6.1 Derived pixel parameters
+
+With r = max(2, diameter / pixel / 2) and L = max(2r, max-size / pixel):
+
+| Parameter | Formula | At 0.25 µm, defaults |
+|---|---|---|
+| Hole size filled | ⌈2r⌉ | 12 px |
+| Marker distance | max(1, ⌊0.6 r⌋) | 3 px |
+| Minimum marker value | 0.3 r | 1.8 |
+| Opening radius (element 2k+1) | max(⌈0.3 r⌉, marker distance + 1) | 4 (9 × 9 px) |
+| Distance cap | ⌈L/2⌉ + 1 | 31 px |
+| Marker spacing, large-area limit | L in brightfield, 3L in fluorescence | 60 px / 180 px |
+| Adaptive window | ⌈L⌉, doubled in brightfield, odd, ≤ 1025 | 121 px / 61 px |
+| Minimum area | min-area / pixel² | 80 px |
+
+### 6.2 Large areas
+
+`segment.watershed` fails the whole run when part of the foreground is not reachable from
+any marker within the marker spacing, since a tile could not decide it. The chain is built so
+that this does not happen:
+
+- the opening removes whatever would get no marker;
+- `pixel.remove_large_objects` removes every connected area wider or taller than the spacing.
+
+The spacing differs by mode:
+
+- **Brightfield**
+  - The spacing is `--max-nucleus-size-um`. Any stained area wider than one nucleus is
+    removed whole: a fold, a keratin band, a dark artefact, but also a clump of touching
+    nuclei. Any nucleus touching such an area goes with it.
+  - If the threshold is far too low, nuclei merge into large areas and *disappear* instead
+    of failing the run. A sudden drop in the count is the sign.
+  - `--keep-large-areas` leaves the step out. Such an area then fails the run instead.
+    (`--remove-large-areas` is the default, spelled out.)
+- **Fluorescence**
+  - Packed nuclei often touch, so the spacing is 3 × `--max-nucleus-size-um`. A clump up to
+    that wide is split at its peaks, and only a larger bright area (a fold, a long strand)
+    is removed.
+  - A smaller non-nucleus object, such as a short strand along the tissue edge, is kept and
+    segmented as an object.
+  - The two large-area options are refused in this mode.
+
+## 7. Workspace and re-runs
+
+`--workspace` is created when it is missing and reused when it exists. Each stage is
+compared with the one stored there:
+
+- unchanged parameters keep the earlier result (`stage tissue: up to date`);
+- changed parameters replace the stage and mark it, and the stages after it, stale. They run
+  again.
+
+So when you tune the threshold, only `nuclei` runs again; the tissue detection is kept. Use
+a separate workspace for each slide (and scene).
+
+## 8. Reusing the settings on other slides
+
+`nuclei_pipeline.json` holds both stages and the exports. Run it on another slide without
+this script:
+
+```
+slideio-processor run --pipeline out/nuclei_pipeline.json --slide other.svs ...
+```
+
+The pixel parameters in it were computed for the first slide's pixel size. Regenerate the
+file for slides scanned at a different resolution.
+
+## 9. Troubleshooting
+
+| Symptom | Likely cause | What to try |
+|---|---|---|
+| `0 nuclei`, and a warning about an implausible pixel size | TIFF dpi default read as the pixel size | `--pixel-size-um 0.25` (or the real value) |
+| Far fewer nuclei than expected (brightfield) | Threshold too low: nuclei merge with stroma into large areas, which are then removed | Raise the threshold or change method (`percentile`, `multi-otsu`, or `fixed` around 0.6–1.0). Check `--max-nucleus-size-um` against the largest nuclei. |
+| Faint nuclei missed | Threshold too high | `otsu`, a lower `--threshold-percentile`, `--threshold-cut 1`, or a lower fixed value |
+| Small nuclei missed | `--nucleus-diameter-um` too large, so the opening removes them | Lower it (lymphocytes are about 5–7 µm; 3 µm is permissive) |
+| Large nuclei split into pieces | Marker distance too small for them | Raise `--nucleus-diameter-um` (for example 4) |
+| Large nuclei missing (brightfield) | Wider than `--max-nucleus-size-um`, so removed | Raise it (for example 20–25 for tumour nuclei) |
+| The run fails at `segment.watershed` | `--keep-large-areas` with a large stained area | Drop `--keep-large-areas` |
+| `cannot tell the nuclear channel` | No single DAPI/Hoechst channel name | `--nuclear-channel <index or name>` |
+| `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |
+| `--overlay needs --roi` | A whole-slide overlay is not readable | Add `--roi`, or open `nuclei.geojson` in QuPath |
+| Dark artefacts counted as nuclei | Black padding inside the slide reads as dense stain | Usually excluded by the tissue stage; otherwise restrict with `--roi` |
+
+**Worked example.** MoNuSeg `TCGA-AO-A0J2-01A-01-BSA.tif` is a stroma-heavy 1000 × 1000 H&E
+crop with about 380 annotated nuclei. Its TIFF reports 72 dpi, so the script warns and
+assumes 0.25 µm, which is correct for MoNuSeg. A sweep against the annotations gave these
+results:
+
+- `fixed` 1.0 with `--nucleus-diameter-um 4 --max-nucleus-size-um 25`: 366 nuclei, F1 0.80.
+- The default `multi-otsu` (classes 3, cut 2): 380 nuclei, F1 0.79.
+- 2-class `otsu`: F1 0.64. It merges stroma into large areas, which are then removed.
+
+```
+python examples/nucleus_segmentation.py TCGA-AO-A0J2-01A-01-BSA.tif --workspace ws --out out \
+    --pixel-size-um 0.25 --roi 0,0,1000,1000 --overlay
+```
+
+## 10. Option reference
+
+| Option | Default | Description |
+|---|---|---|
+| `slide` | — | Slide file (positional) |
+| `--driver` | from the extension | SlideIO driver: `SVS`, `NDPI`, `CZI`, `QPTIFF`, `OMETIFF`, `GDAL`, ... |
+| `--scene` | 0 | Scene index |
+| `--workspace` | required | Workspace directory; created or reused |
+| `--out` | required | Output directory |
+| `--roi x,y,w,h` | all the tissue | Region in level-0 pixels |
+| `--pixel-size-um` | the slide's, else 0.25 | Level-0 pixel width in µm |
+| `--mode` | by channel count | `brightfield` or `fluorescence` |
+| `--threshold-method` | `multi-otsu` / `adaptive` | `fixed`, `otsu`, `multi-otsu`, `percentile`, `adaptive` |
+| `--threshold-value` | 0.3 (brightfield fixed) | Cut-off for `fixed` |
+| `--threshold-classes` | 3 | multi-otsu: 2–5 |
+| `--threshold-cut` | classes − 1 | multi-otsu: boundary used |
+| `--threshold-percentile` | 75 | percentile: 0–100 |
+| `--threshold-offset` | 0.2 OD / 2 % of range | adaptive offset |
+| `--hematoxylin-threshold` | — | Brightfield spelling of `--threshold-value` |
+| `--nuclear-channel` | DAPI/Hoechst by name | Fluorescence: channel index or name |
+| `--nuclear-threshold` | — | Fluorescence spelling of `--threshold-value` |
+| `--nuclear-offset` | — | Fluorescence spelling of `--threshold-offset` |
+| `--nucleus-diameter-um` | 3 | Smaller nucleus diameter |
+| `--max-nucleus-size-um` | 15 | Largest nucleus width or height |
+| `--remove-large-areas` / `--keep-large-areas` | remove | Brightfield: large-area removal on or off |
+| `--min-area-um2` | 5 | Smallest nucleus kept |
+| `--slide-id` | empty | Id written in the exports; not patient-identifying |
+| `--overlay` | off | Write `nuclei_overlay.png` (needs `--roi` and Pillow) |
+
+`python examples/nucleus_segmentation.py --help` prints the same list.

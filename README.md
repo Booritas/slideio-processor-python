@@ -62,6 +62,8 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   nuclear channel when it is not called DAPI or Hoechst. Try it on a region first:
   `python nucleus_segmentation.py slide.svs --workspace ws --out out
   --roi 2200,4500,1000,1000 --overlay`
+  The manual, [`nucleus_segmentation.md`](examples/nucleus_segmentation.md), covers the
+  threshold methods, the size options, the outputs and troubleshooting.
 
 Each script's docstring explains its parameters; `--help` lists them.
 
