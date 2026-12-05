@@ -104,14 +104,20 @@ def pixel_size_um(scene):
     return width_um if 0 < width_um <= MAX_PIXEL_UM else None
 
 
+def slide_own_pixel_um(scene):
+    """The pixel size the slide reports for the workspace: the level-0 width in micrometres
+    when x and y agree and it is above 0, else 0."""
+    x, y = scene.resolution[0] * 1e6, scene.resolution[1] * 1e6
+    return x if x > 0 and math.isclose(x, y, rel_tol=1e-6) else 0.0
+
+
 def workspace_pixel_size(scene, pixel_um):
     """pixel_um when it differs from the pixel size the slide itself reports, else None: the
     value to pass to Workspace as pixel_size_um, so its exports use the size used here. The
-    slide's own value is the level-0 width when x and y agree and it is above 0, else 0."""
+    slide's own value is slide_own_pixel_um."""
     if pixel_um is None:
         return None
-    x, y = scene.resolution[0] * 1e6, scene.resolution[1] * 1e6
-    own = x if x > 0 and math.isclose(x, y, rel_tol=1e-6) else 0.0
+    own = slide_own_pixel_um(scene)
     return None if math.isclose(pixel_um, own, rel_tol=1e-9) else pixel_um
 
 
@@ -256,16 +262,21 @@ def main(argv=None):
         minimum_hole_area_px = int(args.min_hole_area_um2 / (pixel_um * pixel_um))
     else:
         reported = scene.resolution[0] * 1e6
+        own = slide_own_pixel_um(scene)
         what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
-        if reported > 0:
-            print(f"pixel size: {reported:g} um (from the slide, implausible; not used for the "
+        if own > 0:
+            print(f"pixel size: {own:g} um (from the slide, implausible; not used for the "
                   f"size filters)", flush=True)
         else:
             print("pixel size: none (the slide reports none)", flush=True)
         print(f"the slide reports {what}: --min-area-mm2 is ignored; pass --pixel-size-um "
               f"to set it", file=sys.stderr)
-        print("the micrometre columns of the CSV and GeoJSON follow the slide's reported value "
-              "(implausible or absent); --pixel-size-um fixes both", file=sys.stderr)
+        if own > 0:
+            print("the micrometre columns of the CSV and GeoJSON follow the slide's reported "
+                  "value; --pixel-size-um fixes both", file=sys.stderr)
+        else:
+            print("the CSV and GeoJSON have no micrometre columns; --pixel-size-um adds them",
+                  file=sys.stderr)
         if args.min_hole_area_um2 > 0:
             print(f"the slide reports {what}: --min-hole-area-um2 is ignored", file=sys.stderr)
 

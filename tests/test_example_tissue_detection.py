@@ -74,3 +74,25 @@ def test_implausible_size_warns_about_the_exports(example, slide, tmp_path, caps
     assert "--min-area-mm2 is ignored" in captured.err
     assert "micrometre columns of the CSV and GeoJSON follow the slide's reported value" in captured.err
     assert "--pixel-size-um fixes both" in captured.err
+
+
+def test_anisotropic_implausible_slide_has_no_pixel_size(example, slide, tmp_path, capsys):
+    from PIL import Image
+
+    path = tmp_path / "aniso.tif"
+    Image.open(slide).save(path, dpi=(72, 96))
+    example.main(_argv(path, tmp_path))
+    captured = capsys.readouterr()
+    assert "pixel size: none (the slide reports none)" in captured.out
+    assert "follow the slide's reported value" not in captured.err
+    assert "no micrometre columns" in captured.err
+
+
+def test_slide_own_pixel_um_helper(example):
+    class Scene:
+        def __init__(self, resolution):
+            self.resolution = resolution
+
+    assert example.slide_own_pixel_um(Scene((0.25e-6, 0.25e-6))) == pytest.approx(0.25)
+    assert example.slide_own_pixel_um(Scene((0.25e-6, 0.5e-6))) == 0.0
+    assert example.slide_own_pixel_um(Scene((0.0, 0.0))) == 0.0
