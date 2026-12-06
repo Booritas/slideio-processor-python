@@ -20,9 +20,17 @@ gives fewer, larger regions over the same pixels. colourWeight balances colour a
 shape in the homogeneity, and compactnessWeight balances compact against smooth shapes.
 The seed scale is derived by the operation from its memory ceiling.
 
+Tissue: when the workspace has a layer named "tissue", every scale is restricted to its
+regions and tiles outside them are never read. Run tissue_detection.py with the same
+--workspace first to get one; without it the whole scene (or --roi) is segmented.
+
 Example:
 
   python multiresolution_segmentation.py tile.png --out mrs --scale 10,50,200
+
+  # restricted to the tissue
+  python tissue_detection.py slide.svs --workspace mrs/workspace --out tissue
+  python multiresolution_segmentation.py slide.svs --out mrs --level 2
 
 A whole slide at level 0 can exceed the operation's memory ceiling; the library then refuses
 the run before it starts. Use a coarser --level or an --roi.
@@ -46,6 +54,10 @@ _DRIVERS = [
     (".dcm", "DCM"), (".ndpi", "NDPI"), (".vsi", "VSI"), (".qptiff", "QPTIFF"),
     (".tif", "GDAL"), (".tiff", "GDAL"), (".png", "GDAL"), (".jpg", "GDAL"), (".jpeg", "GDAL"),
 ]
+
+
+# The layer tissue_detection.py writes. When the workspace has it, the sweep stays inside it.
+TISSUE_LAYER = "tissue"
 
 
 def driver_for(path):
@@ -95,8 +107,10 @@ def parse_roi(text):
     return (x, y, w, h)
 
 
-def stage_definition(scale, level, roi, colour_weight, compactness_weight, minimum_region_px):
-    """Stage mrs_<tag> writing layer regions_<tag>: one run of the operation at one scale."""
+def stage_definition(scale, level, roi, colour_weight, compactness_weight, minimum_region_px,
+                     restrict_to_layer=None):
+    """Stage mrs_<tag> writing layer regions_<tag>: one run of the operation at one scale,
+    restricted to the objects of restrict_to_layer when it is given."""
     tag = scale_tag(scale)
     parameters = {"scale": scale,
                   "colourWeight": colour_weight,
@@ -104,7 +118,8 @@ def stage_definition(scale, level, roi, colour_weight, compactness_weight, minim
     if minimum_region_px > 0:
         parameters["minimumRegionSizePx"] = minimum_region_px   # a check, not a filter
     spec = PipelineSpec(analysis_level=level, roi=roi).add("segment.multiresolution", **parameters)
-    return StageDefinition(f"mrs_{tag}", spec, writes_layers=(f"regions_{tag}",))
+    return StageDefinition(f"mrs_{tag}", spec, writes_layers=(f"regions_{tag}",),
+                           restrict_to_layer=restrict_to_layer)
 
 
 def print_progress(name, fraction, done, total):
@@ -235,12 +250,26 @@ def main(argv=None):
         ws = Workspace.create(workspace, scene, scene=args.scene)
 
     with ws:
+        # A tissue layer in the workspace (tissue_detection.py run with this --workspace)
+        # restricts every scale to the tissue: tiles outside it are never read.
+        tissue = next((layer for layer in ws.layers if layer.name == TISSUE_LAYER), None)
+        restrict = TISSUE_LAYER if tissue is not None else None
+        if tissue is None:
+            print(f"no layer '{TISSUE_LAYER}' in the workspace: segmenting the whole "
+                  f"{'ROI' if args.roi else 'scene'}")
+        elif tissue.object_count == 0:
+            print(f"layer '{TISSUE_LAYER}' is empty: no tissue, so every scale finds no regions")
+        else:
+            count = tissue.object_count
+            print(f"restricted to layer '{TISSUE_LAYER}' ({count} region{'s' if count != 1 else ''})")
+
         exports = []
         for scale in args.scale:
             tag = scale_tag(scale)
             layer = f"regions_{tag}"
             definition = stage_definition(scale, args.level, args.roi, args.colour_weight,
-                                          args.compactness_weight, args.minimum_region_px)
+                                          args.compactness_weight, args.minimum_region_px,
+                                          restrict)
             try:
                 ws.declare_layer(layer)
                 ws.declare_stage(definition)

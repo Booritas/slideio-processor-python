@@ -29,6 +29,28 @@ python examples/multiresolution_segmentation.py slide.svs --out mrs \
 
 Open `mrs/scales.png` to compare the scales.
 
+### 2.1 Only the tissue
+
+When the workspace has a layer named `tissue`, every scale is restricted to its regions:
+tiles outside the tissue are never read, and no region lies on the glass. Get the layer by
+running `tissue_detection.py` into the same workspace first (by default `<out>/workspace`):
+
+```
+python examples/tissue_detection.py slide.svs --workspace mrs/workspace --out tissue
+python examples/multiresolution_segmentation.py slide.svs --out mrs --level 2
+```
+
+The script says which case applies:
+
+```
+restricted to layer 'tissue' (3 regions)
+no layer 'tissue' in the workspace: segmenting the whole scene
+layer 'tissue' is empty: no tissue, so every scale finds no regions
+```
+
+An `--roi` and the tissue apply together: only tissue inside the ROI is segmented. To
+segment the whole scene again, use another `--out` or `--workspace`.
+
 ## 3. What the operation does
 
 Multiresolution segmentation (Baatz and Schäpe, 2000) splits an image into regions that are

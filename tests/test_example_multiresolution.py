@@ -148,3 +148,61 @@ def test_greyscale_image_runs(example, tmp_path, capsys):
     example.main(_argv(grey_path, tmp_path, "--scale", "50"))
     assert (tmp_path / "out" / "scales.png").is_file()
     assert "scale 50: " in capsys.readouterr().out
+
+
+@pytest.fixture
+def half_glass(tmp_path):
+    """The blocks image with its left half blank glass: tissue_detection.py finds the right
+    half only."""
+    from PIL import Image
+
+    image = _blocks_image()
+    image[:, :256] = 245
+    path = tmp_path / "half.png"
+    Image.fromarray(image).save(path)
+    return path
+
+
+def _detect_tissue(tmp_path, slide):
+    """Runs tissue_detection.py into the workspace the sweep will use, <out>/workspace."""
+    spec = importlib.util.spec_from_file_location(
+        "tissue_detection_for_mrs", os.path.join(os.path.dirname(_EXAMPLE), "tissue_detection.py"))
+    tissue = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tissue)
+    (tmp_path / "out").mkdir(exist_ok=True)
+    tissue.main([str(slide), "--workspace", str(tmp_path / "out" / "workspace"),
+                 "--out", str(tmp_path / "tissue_out")])
+
+
+def _min_x(path):
+    with open(path, encoding="utf-8") as f:
+        features = json.load(f)["features"]
+    return min(x for feature in features for x, _ in feature["geometry"]["coordinates"][0])
+
+
+def test_tissue_layer_restricts_the_regions(example, half_glass, tmp_path, capsys):
+    _detect_tissue(tmp_path, half_glass)
+    capsys.readouterr()
+    example.main(_argv(half_glass, tmp_path, "--scale", "50"))
+    assert "restricted to layer 'tissue' (1 region)" in capsys.readouterr().out
+    assert _min_x(tmp_path / "out" / "regions_50.geojson") >= 250
+
+
+def test_without_tissue_layer_the_whole_image_is_segmented(example, half_glass, tmp_path, capsys):
+    example.main(_argv(half_glass, tmp_path, "--scale", "50"))
+    assert "no layer 'tissue'" in capsys.readouterr().out
+    assert _min_x(tmp_path / "out" / "regions_50.geojson") == 0
+
+
+def test_empty_tissue_layer_gives_no_regions(example, half_glass, tmp_path, capsys):
+    import slideio
+    from slideio_processor import Workspace
+
+    scene = slideio.open_slide(str(half_glass), "GDAL").get_scene(0)
+    (tmp_path / "out").mkdir()
+    with Workspace.create(str(tmp_path / "out" / "workspace"), scene, scene=0) as ws:
+        ws.declare_layer("tissue")
+    example.main(_argv(half_glass, tmp_path, "--scale", "50"))
+    out = capsys.readouterr().out
+    assert "layer 'tissue' is empty" in out
+    assert "scale 50: 0 regions" in out
