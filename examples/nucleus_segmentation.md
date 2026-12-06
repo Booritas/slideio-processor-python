@@ -52,7 +52,7 @@ The script runs two **stages** in one **workspace**.
 
 | Stage | Level | What it does |
 |---|---|---|
-| `tissue` | the first level that is at least 32x downsampled | `segment.tissue_detect`. Brightfield uses saturation 0.07; fluorescence uses a triangle cut-off. Regions smaller than 0.05 mm² are dropped. |
+| `tissue` | the first level that is at least 32x downsampled | `segment.tissue_detect`. Brightfield uses saturation 0.07; fluorescence uses a triangle cut-off. Regions smaller than 0.05 mm² are dropped, or smaller than a quarter of the scene when that is less (a 256 px patch at 0.25 µm holds 0.004 mm²). When no region remains the script says `no tissue found` on stderr, and the nuclei stage, which reads only tiles inside the tissue, finds nothing. |
 | `nuclei` | full resolution (level 0) | The chain below, run only on tiles inside the tissue regions |
 
 The `nuclei` chain:
@@ -359,6 +359,7 @@ may refuse the run as above the memory ceiling.
 | Symptom | Likely cause | What to try |
 |---|---|---|
 | `0 nuclei`, and a warning about an implausible pixel size | TIFF dpi default read as the pixel size | `--pixel-size-um 0.25` (or the real value) |
+| `no tissue found` | Wrong `--mode` (grey or unsaturated brightfield reads as no tissue), or an unusual background | Check `--mode`; restrict with `--roi`, which still needs tissue inside it |
 | Far fewer nuclei than expected (brightfield) | Threshold too low: nuclei merge with stroma into large areas, which are then removed | Raise the threshold or change method (`percentile`, `multi-otsu`, or `fixed` around 0.6–1.0). Check `--max-nucleus-size-um` against the largest nuclei. |
 | Faint nuclei missed | Threshold too high | `otsu`, a lower `--threshold-percentile`, `--threshold-cut 1`, or a lower fixed value |
 | Small nuclei missed | `--nucleus-diameter-um` too large, so the opening removes them | Lower it (lymphocytes are about 5–7 µm; 3 µm is permissive) |

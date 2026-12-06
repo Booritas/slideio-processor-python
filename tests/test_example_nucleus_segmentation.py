@@ -351,3 +351,41 @@ def test_chain_halo_agrees_with_the_library_for_adaptive(example, large_stained_
         example.main([str(large_stained_slide), "--workspace", str(tmp_path / "ws"),
                       "--out", str(tmp_path / "out"), "--pixel-size-um", "0.25",
                       "--max-nucleus-size-um", "300", "--threshold-method", "adaptive"])
+
+
+def test_tissue_minimum_is_capped_for_a_small_scene(example):
+    assert example.tissue_minimum_px(0.25, 20000, 20000) == 800_000    # 0.05 mm2
+    assert example.tissue_minimum_px(0.1, 256, 256) == 16_384           # a quarter of the patch
+
+
+@pytest.fixture
+def patch_slide(tmp_path):
+    """A 256x256 RGB PNG as a PanNuke patch: pink tissue over the whole image and 4 purple
+    nuclei of radius 12 px (6 um at 0.25 um)."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (256, 256), (240, 190, 215))
+    draw = ImageDraw.Draw(image)
+    for cx, cy in ((64, 64), (192, 64), (64, 192), (192, 192)):
+        draw.ellipse((cx - 12, cy - 12, cx + 12, cy + 12), fill=(70, 40, 120))
+    path = tmp_path / "patch.png"
+    image.save(path)
+    return path
+
+
+def test_runs_on_a_patch_smaller_than_the_tissue_minimum(example, patch_slide, tmp_path):
+    """A 256 px patch holds far less than 0.05 mm2 at 0.25 um, so an uncapped minimum would
+    leave the tissue layer empty and the nuclei stage with no tile to read."""
+    example.main([str(patch_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+                  "--pixel-size-um", "0.25", "--threshold-method", "otsu"])
+    with open(tmp_path / "out" / "nuclei.geojson", encoding="utf-8") as f:
+        assert len(json.load(f)["features"]) == 4
+
+
+def test_says_so_when_no_tissue_is_found(example, blob_slide, tmp_path, capsys):
+    """blob_slide's grey discs have no saturation, so the tissue stage finds nothing."""
+    example.main([str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+                  "--pixel-size-um", "0.25"])
+    captured = capsys.readouterr()
+    assert "no tissue found" in captured.err
+    assert "0 nuclei" in captured.out

@@ -207,6 +207,20 @@ def nuclear_channel(scene, text):
     return found[0]
 
 
+# The smallest tissue region kept, for a whole slide; and the cap that keeps a small
+# image (a 256 px PanNuke patch, a 1000 px MoNuSeg crop) from losing all its tissue, since
+# the nuclei stage reads nothing outside the tissue regions.
+TISSUE_MIN_AREA_MM2 = 0.05
+TISSUE_MIN_SCENE_SHARE = 0.25
+
+
+def tissue_minimum_px(pixel_um, scene_width, scene_height):
+    """The tissue stage's minimum region area in level-0 pixels: TISSUE_MIN_AREA_MM2, or a
+    quarter of the scene when that is smaller."""
+    by_area = int(TISSUE_MIN_AREA_MM2 * 1e6 / (pixel_um * pixel_um))
+    return min(by_area, int(scene_width * scene_height * TISSUE_MIN_SCENE_SHARE))
+
+
 def tissue_stage(level, mode, minimum_area_px):
     parameters = {"closingRadiusPx": 2, "minimumRegionAreaPx": minimum_area_px}
     if mode == "fluorescence":
@@ -624,8 +638,8 @@ def main(argv=None):
           flush=True)
     threshold = resolve_threshold(args, mode, dtype, pixel_um)
     print(f"threshold: {describe_threshold(*threshold)}", flush=True)
-    tissue_minimum_px = int(0.05 * 1e6 / (pixel_um * pixel_um))     # 0.05 mm^2
-    definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum_px),
+    tissue_minimum = tissue_minimum_px(pixel_um, scene.rect[2], scene.rect[3])
+    definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum),
                    nuclei_stage(roi, pixel_um, args, mode, channel, threshold)]
     halo = chain_halo_px(pixel_um, args, mode, threshold)
     tile = tile_size_px(halo)
@@ -652,11 +666,16 @@ def main(argv=None):
             stage = ws.stage(name)
             if stage.status is StageStatus.COMPLETE and not stage.stale:
                 print(f"stage {name}: up to date")
-                continue
-            result = ws.run_stage(name, progress=print_progress)
-            print(file=sys.stderr)
-            truncated = f", {result.truncated_objects} cut at the halo" if result.truncated_objects else ""
-            print(f"stage {result.name}: {result.objects_written} objects written{truncated}", flush=True)
+            else:
+                result = ws.run_stage(name, progress=print_progress)
+                print(file=sys.stderr)
+                truncated = (f", {result.truncated_objects} cut at the halo"
+                             if result.truncated_objects else "")
+                print(f"stage {result.name}: {result.objects_written} objects written{truncated}",
+                      flush=True)
+            if name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
+                print("no tissue found: the nuclei stage reads no tile outside the tissue regions; "
+                      "check --mode and --pixel-size-um", file=sys.stderr, flush=True)
 
         # No measurement is registered until a nucleus is written, so count first.
         count = ws.summary(layer=NUCLEI, measurements=[]).count
