@@ -105,3 +105,28 @@ def test_rerun_with_other_scales(example, blocks, tmp_path, capsys):
 def test_scale_tag(example):
     assert example.scale_tag(20.0) == "20"
     assert example.scale_tag(12.5) == "12_5"
+
+
+def test_overlay_has_one_panel_per_scale(example, blocks, tmp_path, capsys):
+    from PIL import Image
+
+    example.main(_argv(blocks, tmp_path, "--scale", "10,50,200"))
+    image = Image.open(tmp_path / "out" / "scales.png")
+    assert image.size == (3 * 512, 512 + 24)
+
+
+def test_overlay_follows_the_roi(example, blocks, tmp_path, capsys):
+    from PIL import Image
+
+    example.main(_argv(blocks, tmp_path, "--scale", "50", "--roi", "0,0,256,128"))
+    assert Image.open(tmp_path / "out" / "scales.png").size == (256, 128 + 24)
+
+
+def test_greyscale_image_runs(example, tmp_path, capsys):
+    from PIL import Image
+
+    grey_path = tmp_path / "grey.png"
+    Image.fromarray(_blocks_image()).convert("L").save(grey_path)
+    example.main(_argv(grey_path, tmp_path, "--scale", "50"))
+    assert (tmp_path / "out" / "scales.png").is_file()
+    assert "scale 50: " in capsys.readouterr().out

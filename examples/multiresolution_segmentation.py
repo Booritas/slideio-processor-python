@@ -8,6 +8,8 @@ own stage and layer of one workspace, and writes:
                                   File > Import Annotations...
   <out>/regions_<scale>.csv       one row per region with its measurements
   <out>/pipeline.json             every stage and export, to repeat the sweep with the CLI
+  <out>/scales.png                the scales side by side: each one's region outlines over
+                                  the image (the ROI), at most 512 pixels wide per panel
   <out>/workspace/                the workspace (unless --workspace names another)
 
 "Multiresolution" is the literature's name (Baatz and Schäpe, 2000), not a reference to
@@ -100,13 +102,60 @@ def stage_definition(scale, level, roi, colour_weight, compactness_weight, minim
                   "colourWeight": colour_weight,
                   "compactnessWeight": compactness_weight}
     if minimum_region_px > 0:
-        parameters["minimumRegionSizePx"] = minimum_region_px   # analysis-level pixels
+        parameters["minimumRegionSizePx"] = minimum_region_px   # a check, not a filter
     spec = PipelineSpec(analysis_level=level, roi=roi).add("segment.multiresolution", **parameters)
     return StageDefinition(f"mrs_{tag}", spec, writes_layers=(f"regions_{tag}",))
 
 
 def print_progress(name, fraction, done, total):
     print(f"\r{name}: {fraction:6.1%} ({done}/{total} tiles)", end="", file=sys.stderr, flush=True)
+
+
+CAPTION_PX = 24
+
+
+def save_scales_overlay(scene, roi, scales, out_dir, panel_width=512):
+    """Draws each scale's regions over the ROI (the whole scene when roi is None), one panel
+    per scale, left to right, captioned with the scale and its region count. Writes
+    <out_dir>/scales.png and returns its path."""
+    import json
+
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    x0, y0, width, height = roi if roi is not None else scene.rect
+    w = min(panel_width, width)
+    k = w / width
+    block = scene.read_block(rect=(x0, y0, width, height), size=(w, 0))
+    if block.ndim == 3 and block.shape[2] > 3:
+        block = block[:, :, :3]
+    if block.dtype != np.uint8:      # 16-bit or float scenes: stretch to 8 bits for display
+        block = block.astype(np.float64)
+        top = max(np.percentile(block, 99.5), 1e-12)
+        block = (np.clip(block / top, 0, 1) * 255).astype(np.uint8)
+    picture = Image.fromarray(block).convert("RGB")
+    h = picture.height
+
+    sheet = Image.new("RGB", (w * len(scales), h + CAPTION_PX), "white")
+    draw = ImageDraw.Draw(sheet)
+    for index, scale in enumerate(scales):
+        tag = scale_tag(scale)
+        left = index * w
+        sheet.paste(picture, (left, CAPTION_PX))
+        with open(os.path.join(out_dir, f"regions_{tag}.geojson"), encoding="utf-8") as f:
+            features = json.load(f)["features"]
+        for feature in features:
+            geometry = feature["geometry"]
+            polygons = (geometry["coordinates"] if geometry["type"] == "MultiPolygon"
+                        else [geometry["coordinates"]])
+            for polygon in polygons:
+                outer = polygon[0]          # holes are not drawn
+                points = [(left + (x - x0) * k, CAPTION_PX + (y - y0) * k) for x, y in outer]
+                draw.line(points + points[:1], fill=(0, 255, 0), width=1)
+        draw.text((left + 4, 6), f"scale {tag}: {len(features)} regions", fill="black")
+    path = os.path.join(out_dir, "scales.png")
+    sheet.save(path)
+    return path
 
 
 def _weight(option):
@@ -150,7 +199,10 @@ def main(argv=None):
     parser.add_argument("--compactness-weight", type=_weight("--compactness-weight"), default=0.5,
                         help="weight of compactness against smoothness, 0 to 1 (default 0.5)")
     parser.add_argument("--minimum-region-px", type=_non_negative_int("--minimum-region-px"),
-                        default=0, help="smallest region in analysis-level pixels (default 0: off)")
+                        default=0,
+                        help="the finest region size, in analysis-level pixels, you intend to "
+                             "resolve; not a filter: the library refuses the run when it is "
+                             "below the seed scale (default 0: no check)")
     parser.add_argument("--out", required=True, help="output directory")
     parser.add_argument("--workspace", help="workspace directory (default <out>/workspace); "
                                             "created when missing, reused when it exists")
@@ -199,6 +251,7 @@ def main(argv=None):
         with open(os.path.join(args.out, "pipeline.json"), "w", encoding="utf-8") as f:
             f.write(pipeline.to_json())
         print(f"wrote {len(exports)} exports and pipeline.json to {args.out}")
+    print(f"wrote {save_scales_overlay(scene, args.roi, args.scale, args.out)}")
 
 
 if __name__ == "__main__":
