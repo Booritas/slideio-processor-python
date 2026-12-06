@@ -1,0 +1,205 @@
+"""Multiresolution segmentation of a slide at several scales, side by side.
+
+Runs the library's segment.multiresolution operation once per --scale value, each run its
+own stage and layer of one workspace, and writes:
+
+  <out>/regions_<scale>.geojson   each scale's regions as polygons (level-0 pixel
+                                  coordinates); slideio-view imports it with
+                                  File > Import Annotations...
+  <out>/regions_<scale>.csv       one row per region with its measurements
+  <out>/pipeline.json             every stage and export, to repeat the sweep with the CLI
+  <out>/workspace/                the workspace (unless --workspace names another)
+
+"Multiresolution" is the literature's name (Baatz and Schäpe, 2000), not a reference to
+pyramid levels: the operation runs at one analysis level. It cuts the image into small
+seeds, then merges neighbouring segments for as long as the merged segment stays
+homogeneous enough. `scale` is that bound: a larger scale lets segments grow further, so it
+gives fewer, larger regions over the same pixels. colourWeight balances colour against
+shape in the homogeneity, and compactnessWeight balances compact against smooth shapes.
+The seed scale is derived by the operation from its memory ceiling.
+
+Example:
+
+  python multiresolution_segmentation.py tile.png --out mrs --scale 10,50,200
+
+A whole slide at level 0 can exceed the operation's memory ceiling; the library then refuses
+the run before it starts. Use a coarser --level or an --roi.
+
+Slide paths end up in logs and export files; keep them in storage cleared for that.
+"""
+
+import argparse
+import math
+import os
+import sys
+
+import slideio
+from slideio_processor import (ExportSpec, PipelineFile, PipelineSpec, ProcessorError,
+                               StageDefinition, Workspace)
+
+# SlideIO has no automatic driver: pick one from the file name.
+_DRIVERS = [
+    (".ome.tiff", "OMETIFF"), (".ome.tif", "OMETIFF"),
+    (".svs", "SVS"), (".afi", "AFI"), (".scn", "SCN"), (".czi", "CZI"), (".zvi", "ZVI"),
+    (".dcm", "DCM"), (".ndpi", "NDPI"), (".vsi", "VSI"), (".qptiff", "QPTIFF"),
+    (".tif", "GDAL"), (".tiff", "GDAL"), (".png", "GDAL"), (".jpg", "GDAL"), (".jpeg", "GDAL"),
+]
+
+
+def driver_for(path):
+    lower = path.lower()
+    for suffix, driver in _DRIVERS:
+        if lower.endswith(suffix):
+            return driver
+    raise SystemExit(f"cannot tell the SlideIO driver of {path!r}; pass --driver")
+
+
+def scale_tag(scale):
+    """The scale as it appears in stage, layer and file names: 20.0 -> "20", 12.5 -> "12_5"."""
+    return format(scale, "g").replace(".", "_")
+
+
+def parse_scales(text):
+    """--scale: a comma-separated list of finite numbers above 0, in the order given."""
+    scales, tags = [], set()
+    for item in text.split(","):
+        item = item.strip()
+        try:
+            value = float(item)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"--scale: {item!r} is not a number") from None
+        if not math.isfinite(value) or value <= 0:
+            raise argparse.ArgumentTypeError(f"--scale: {item!r} must be finite and above 0")
+        tag = scale_tag(value)
+        if "e" in tag:
+            raise argparse.ArgumentTypeError(f"--scale: {item!r} is too large or too small "
+                                             f"to name a layer; write it without an exponent")
+        if tag in tags:
+            raise argparse.ArgumentTypeError(f"--scale: {item!r} is given twice")
+        tags.add(tag)
+        scales.append(value)
+    return scales
+
+
+def parse_roi(text):
+    """--roi: x,y,width,height in level-0 pixels."""
+    try:
+        x, y, w, h = (int(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"--roi must be x,y,width,height in level-0 pixels, got {text!r}") from None
+    if w <= 0 or h <= 0:
+        raise argparse.ArgumentTypeError(f"--roi: width and height must be above 0, got {text!r}")
+    return (x, y, w, h)
+
+
+def stage_definition(scale, level, roi, colour_weight, compactness_weight, minimum_region_px):
+    """Stage mrs_<tag> writing layer regions_<tag>: one run of the operation at one scale."""
+    tag = scale_tag(scale)
+    parameters = {"scale": scale,
+                  "colourWeight": colour_weight,
+                  "compactnessWeight": compactness_weight}
+    if minimum_region_px > 0:
+        parameters["minimumRegionSizePx"] = minimum_region_px   # analysis-level pixels
+    spec = PipelineSpec(analysis_level=level, roi=roi).add("segment.multiresolution", **parameters)
+    return StageDefinition(f"mrs_{tag}", spec, writes_layers=(f"regions_{tag}",))
+
+
+def print_progress(name, fraction, done, total):
+    print(f"\r{name}: {fraction:6.1%} ({done}/{total} tiles)", end="", file=sys.stderr, flush=True)
+
+
+def _weight(option):
+    def parse(text):
+        try:
+            value = float(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{option}: {text!r} is not a number") from None
+        if not 0.0 <= value <= 1.0:
+            raise argparse.ArgumentTypeError(f"{option} must be from 0 to 1, got {text!r}")
+        return value
+    return parse
+
+
+def _non_negative_int(option):
+    def parse(text):
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{option}: {text!r} is not a whole number") from None
+        if value < 0:
+            raise argparse.ArgumentTypeError(f"{option} must not be negative, got {text!r}")
+        return value
+    return parse
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("slide", help="slide or image file")
+    parser.add_argument("--driver", help="SlideIO driver (default: from the file extension)")
+    parser.add_argument("--scene", type=_non_negative_int("--scene"), default=0,
+                        help="scene index (default 0)")
+    parser.add_argument("--level", type=_non_negative_int("--level"), default=0,
+                        help="analysis level (default 0, full resolution)")
+    parser.add_argument("--roi", type=parse_roi,
+                        help="x,y,width,height in level-0 pixels (default: the whole scene)")
+    parser.add_argument("--scale", type=parse_scales, default=[20.0, 50.0, 100.0],
+                        help="comma-separated scales, one run each (default 20,50,100)")
+    parser.add_argument("--colour-weight", type=_weight("--colour-weight"), default=0.9,
+                        help="weight of colour against shape, 0 to 1 (default 0.9)")
+    parser.add_argument("--compactness-weight", type=_weight("--compactness-weight"), default=0.5,
+                        help="weight of compactness against smoothness, 0 to 1 (default 0.5)")
+    parser.add_argument("--minimum-region-px", type=_non_negative_int("--minimum-region-px"),
+                        default=0, help="smallest region in analysis-level pixels (default 0: off)")
+    parser.add_argument("--out", required=True, help="output directory")
+    parser.add_argument("--workspace", help="workspace directory (default <out>/workspace); "
+                                            "created when missing, reused when it exists")
+    parser.add_argument("--slide-id", default="",
+                        help="id written in the exports (default none); not patient-identifying")
+    args = parser.parse_args(argv)
+
+    slide = slideio.open_slide(args.slide, args.driver or driver_for(args.slide))
+    scene = slide.get_scene(args.scene)
+    workspace = args.workspace or os.path.join(args.out, "workspace")
+    os.makedirs(args.out, exist_ok=True)
+    if os.path.isdir(workspace) and os.listdir(workspace):
+        ws = Workspace.open(workspace, slide=scene, scene=args.scene)
+    else:
+        ws = Workspace.create(workspace, scene, scene=args.scene)
+
+    with ws:
+        exports = []
+        for scale in args.scale:
+            tag = scale_tag(scale)
+            layer = f"regions_{tag}"
+            definition = stage_definition(scale, args.level, args.roi, args.colour_weight,
+                                          args.compactness_weight, args.minimum_region_px)
+            try:
+                ws.declare_layer(layer)
+                ws.declare_stage(definition)
+                ws.run_stage(definition.name, progress=print_progress)
+            except ProcessorError as exc:
+                print(file=sys.stderr)
+                raise SystemExit(f"scale {tag}: {exc}") from exc
+            print(file=sys.stderr)
+            # Every measurement the layer has: an empty layer has none.
+            summary = ws.summary(layer=layer)
+            if summary.count:
+                area = summary.measurements["area"]
+                print(f"scale {tag}: {summary.count} regions, mean area {area.mean:,.0f} px")
+            else:
+                print(f"scale {tag}: 0 regions")
+            exports += [ExportSpec.geojson(f"{layer}.geojson", layer),
+                        ExportSpec.csv(f"{layer}.csv", layer)]
+
+        ws.export(exports, args.out, slide_id=args.slide_id)
+        pipeline = PipelineFile.from_workspace(ws)
+        for spec in exports:
+            pipeline.add_export(spec)
+        with open(os.path.join(args.out, "pipeline.json"), "w", encoding="utf-8") as f:
+            f.write(pipeline.to_json())
+        print(f"wrote {len(exports)} exports and pipeline.json to {args.out}")
+
+
+if __name__ == "__main__":
+    main()
