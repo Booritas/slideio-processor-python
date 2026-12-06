@@ -93,7 +93,12 @@ removes and merges nothing.
 Each scale is a stage `mrs_<scale>` writing layer `regions_<scale>`. Re-running with the
 same `--out` reuses the workspace and re-runs the scales given. Stages from scales of an
 earlier run stay in the workspace and in `pipeline.json`, but only the scales given are
-exported and drawn. Use a new `--out` (or `--workspace`) for a clean sweep.
+exported and drawn. Their `regions_<scale>.geojson` and `.csv` files also stay in `--out`,
+untouched, possibly from other settings: the script never deletes files. Use a new `--out`
+(or `--workspace`) for a clean sweep.
+
+An `--roi` that runs past the scene's edge is clipped to the scene, with a note on stderr;
+one that misses the scene entirely exits with status 2.
 
 ## 7. Troubleshooting
 

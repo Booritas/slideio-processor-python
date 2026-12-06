@@ -212,7 +212,22 @@ def main(argv=None):
 
     slide = slideio.open_slide(args.slide, args.driver or driver_for(args.slide))
     scene = slide.get_scene(args.scene)
-    workspace = args.workspace or os.path.join(args.out, "workspace")
+    if args.roi is not None:
+        # The library clips an ROI to the scene by itself; clip it here too, so the overlay
+        # is drawn at the size of what was segmented, and say so.
+        x, y, w, h = args.roi
+        sx, sy, sw, sh = scene.rect
+        left, top = max(x, sx), max(y, sy)
+        right, bottom = min(x + w, sx + sw), min(y + h, sy + sh)
+        if right <= left or bottom <= top:
+            parser.error(f"--roi {x},{y},{w},{h} does not overlap the scene "
+                         f"({sx},{sy},{sw},{sh})")
+        clipped = (left, top, right - left, bottom - top)
+        if clipped != args.roi:
+            print(f"--roi clipped to the scene: {','.join(str(v) for v in clipped)}",
+                  file=sys.stderr)
+        args.roi = clipped
+    workspace =args.workspace or os.path.join(args.out, "workspace")
     os.makedirs(args.out, exist_ok=True)
     if os.path.isdir(workspace) and os.listdir(workspace):
         ws = Workspace.open(workspace, slide=scene, scene=args.scene)

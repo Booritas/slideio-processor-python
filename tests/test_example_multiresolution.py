@@ -94,12 +94,30 @@ def test_library_refusal_names_the_scale(example, blocks, tmp_path, capsys):
 
 
 def test_rerun_with_other_scales(example, blocks, tmp_path, capsys):
+    """A re-run writes the scales given now; an earlier run's files stay (the manual says so)."""
     example.main(_argv(blocks, tmp_path, "--scale", "10,50"))
-    for f in (tmp_path / "out").glob("regions_*"):
-        f.unlink()
+    before = (tmp_path / "out" / "regions_10.geojson").stat().st_mtime_ns
     example.main(_argv(blocks, tmp_path, "--scale", "200"))
     names = sorted(f.name for f in (tmp_path / "out").glob("regions_*"))
-    assert names == ["regions_200.csv", "regions_200.geojson"]
+    assert names == ["regions_10.csv", "regions_10.geojson", "regions_200.csv",
+                     "regions_200.geojson", "regions_50.csv", "regions_50.geojson"]
+    assert (tmp_path / "out" / "regions_10.geojson").stat().st_mtime_ns == before
+
+
+def test_roi_beyond_the_scene_is_clipped(example, blocks, tmp_path, capsys):
+    from PIL import Image
+
+    example.main(_argv(blocks, tmp_path, "--scale", "50", "--roi", "256,0,5000,5000"))
+    captured = capsys.readouterr()
+    assert "--roi clipped to the scene: 256,0,256,512" in captured.err
+    assert Image.open(tmp_path / "out" / "scales.png").size == (256, 512 + 24)
+
+
+def test_roi_outside_the_scene_exits_2(example, blocks, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        example.main(_argv(blocks, tmp_path, "--roi", "600,600,10,10"))
+    assert exc.value.code == 2
+    assert "--roi" in capsys.readouterr().err
 
 
 def test_scale_tag(example):
