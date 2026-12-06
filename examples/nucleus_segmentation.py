@@ -22,7 +22,10 @@ Runs two stages in one workspace, both from the library's built-in operations:
              pixel.distance_transform    a peak inside each nucleus, a dip where two touch
              segment.watershed           one marker per peak, touching nuclei split at the dips
            The library runs the chain tile by tile on all cores and delivers each nucleus
-           whole, also where it crosses a tile seam, identical at every tile size.
+           whole, also where it crosses a tile seam, identical at every tile size. The
+           script sets the tile from the chain's halo (see tile_size_px), so a wide
+           --max-nucleus-size-um at a fine pixel size stays within the library's memory
+           ceiling.
 
 and writes:
 
@@ -34,7 +37,9 @@ and writes:
                          both stages and the exports as a pipeline file, to run on other
                          slides with `slideio-processor run --pipeline ... --slide ...`
                          (the pixel size is not in the file: if this script printed
-                         `pixel size: <v> um (override)`, add `--pixel-size-um <v>`)
+                         `pixel size: <v> um (override)`, add `--pixel-size-um <v>`; the
+                         tile size is not in it either, so a chain this script ran on a
+                         tile below 1024 px may exceed the memory ceiling there)
   <out>/nuclei_overlay.png
                          (with --overlay and --roi, needs Pillow) the nuclei drawn over
                          the region of interest
@@ -125,8 +130,8 @@ import os
 import sys
 
 import slideio
-from slideio_processor import (ExportSpec, PipelineFile, PipelineSpec, StageDefinition,
-                               StageStatus, Workspace)
+from slideio_processor import (Configuration, ExportSpec, PipelineFile, PipelineSpec,
+                               StageDefinition, StageStatus, Workspace)
 
 # SlideIO has no automatic driver: pick one from the file name.
 _DRIVERS = [
@@ -214,6 +219,8 @@ def tissue_stage(level, mode, minimum_area_px):
 
 # Fluorescence: the widest clump of touching nuclei kept, in largest-nucleus sizes.
 CLUMP_FACTOR = 3
+# The light smoothing before the threshold.
+BLUR_SIGMA = 1.0
 
 
 def nuclei_parameters(pixel_um, args, mode="brightfield"):
@@ -375,6 +382,46 @@ def describe_threshold(operation, parameters):
     return name
 
 
+def removes_large_areas(args, mode):
+    """Whether the chain holds pixel.remove_large_objects."""
+    return mode == "fluorescence" or args.large_areas != "keep"
+
+
+def chain_halo_px(pixel_um, args, mode, threshold):
+    """The level pixels the library adds on each side of a tile for the nuclei chain: the
+    sum of its operations' halos, each as the library defines it. Keep in step with
+    nuclei_stage; the library reports its own figure when a tile does not fit."""
+    p = nuclei_parameters(pixel_um, args, mode)
+    operation, parameters = threshold
+    halo = math.ceil(3 * BLUR_SIGMA)                      # gaussian_blur: kernel 2 * ceil(3 sigma) + 1
+    if operation == "pixel.threshold_adaptive":
+        halo += parameters["blockSize"] // 2            # the others see one pixel at a time
+    halo += p["hole_size"]                                # fill_holes: maximumHoleSizePx
+    halo += 2 * p["opening_radius"]                       # morph_open: erosion then dilation
+    if removes_large_areas(args, mode):
+        halo += p["spacing"]                              # remove_large_objects: maximumObjectSizePx
+    halo += p["distance_cap"]                             # distance_transform: maximumDistancePx
+    halo += 2 * p["spacing"] + 1                          # watershed: 2 * maximumMarkerSpacingPx + 1
+    return halo
+
+
+# The library grows each tile by the chain's halo and checks one grown tile's buffers and
+# working set against its memory ceiling, 2 GiB by default; segment.watershed's working set,
+# 288 bytes per grown pixel, dominates, and a chain whose spacing is hundreds of pixels (a
+# wide --max-nucleus-size-um at a fine pixel size) exceeds the ceiling on a 1000 px tile.
+# The tile is chosen so the grown side stays within MAX_CONTEXT_PX (2048 px, 1.4 GB at
+# 332 bytes per pixel), between MIN_TILE_PX and MAX_TILE_PX. A halo too wide for that is left
+# to the library's check, whose message names the sizes.
+MAX_CONTEXT_PX = 2048
+MAX_TILE_PX = 1024
+MIN_TILE_PX = 256
+
+
+def tile_size_px(halo):
+    """The side of the tiles the nuclei stage runs on, for a chain halo of halo pixels."""
+    return max(MIN_TILE_PX, min(MAX_TILE_PX, MAX_CONTEXT_PX - 2 * halo))
+
+
 def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None):
     """threshold is the (operation, parameters) of resolve_threshold."""
     p = nuclei_parameters(pixel_um, args, mode)
@@ -382,19 +429,19 @@ def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None):
     operation, parameters = threshold
     if mode == "fluorescence":
         spec = (PipelineSpec(channels=[channel], analysis_level=0, roi=roi)
-                .add("pixel.gaussian_blur", sigma=1.0))
+                .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
     else:
         spec = (PipelineSpec(analysis_level=0, roi=roi)
                 # Two planes, hematoxylin then eosin; the chain carries both, and watershed
                 # floods plane 0, the hematoxylin.
                 .add("pixel.stain_deconvolution")
-                .add("pixel.gaussian_blur", sigma=1.0))
+                .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
     spec = (spec
             .add(operation, **parameters)
             .add("pixel.fill_holes", maximumHoleSizePx=p["hole_size"])
             .add("pixel.morph_open", shape="Ellipse", elementWidth=side, elementHeight=side,
                  iterations=1))
-    if mode == "fluorescence" or args.large_areas != "keep":
+    if removes_large_areas(args, mode):
         # An area wider or taller than the spacing (a fold, a keratin band, a bright strand)
         # would get markers that cannot cover it, and fail the run; removing it keeps every
         # remaining object within the watershed's marker spacing. In brightfield that is one
@@ -580,12 +627,17 @@ def main(argv=None):
     tissue_minimum_px = int(0.05 * 1e6 / (pixel_um * pixel_um))     # 0.05 mm^2
     definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum_px),
                    nuclei_stage(roi, pixel_um, args, mode, channel, threshold)]
+    halo = chain_halo_px(pixel_um, args, mode, threshold)
+    tile = tile_size_px(halo)
+    print(f"tile: {tile} px (chain halo {halo} px)", flush=True)
+    configuration = Configuration(tile_size=(tile, tile), tile_size_from_slide=False)
 
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
         ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
-                            pixel_size_um=override)
+                            configuration=configuration, pixel_size_um=override)
     else:
-        ws = Workspace.create(args.workspace, scene, scene=args.scene, pixel_size_um=override)
+        ws = Workspace.create(args.workspace, scene, scene=args.scene,
+                              configuration=configuration, pixel_size_um=override)
 
     with ws:
         if override is None and ws.pixel_size_overridden:

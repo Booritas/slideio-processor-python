@@ -8,7 +8,9 @@ writes them as polygons and as a table of measurements. It handles both kinds of
 
 It uses only the library's built-in operations. The chain runs tile by tile on all cores. A
 nucleus that crosses a tile seam is still delivered whole, and the result is the same at
-every tile size.
+every tile size. The script sets the tile size from the chain's halo (see
+[section 6.1](#61-derived-pixel-parameters)), so a wide `--max-nucleus-size-um` at a fine
+pixel size stays within the library's memory ceiling.
 
 > **Data protection.** Slide paths and the slide id end up in logs and export files. Keep
 > them in storage covered by your deployment's HIPAA Security Rule and GDPR controls, and
@@ -115,6 +117,7 @@ Console output looks like this (the numbers are illustrative):
 ```
 mode: brightfield
 threshold: multi-otsu, 3 classes, cut 2
+tile: 1024 px (chain halo 235 px)
 stage tissue: 3 objects written
 stage nuclei: 380 objects written
 380 nuclei
@@ -234,6 +237,17 @@ With r = max(2, diameter / pixel / 2) and L = max(2r, max-size / pixel):
 | Marker spacing, large-area limit | L in brightfield, 3L in fluorescence | 60 px / 180 px |
 | Adaptive window | ⌈L⌉, doubled in brightfield, odd, ≤ 1025 | 121 px / 61 px |
 | Minimum area | min-area / pixel² | 80 px |
+| Chain halo | The sum of the operations' halos: blur 3, hole size, 2 × opening radius, large-area limit, distance cap, 2 × marker spacing + 1, and half the adaptive window with `adaptive` | 235 px |
+| Tile | max(256, min(1024, 2048 − 2 × halo)) | 1024 px |
+
+The library grows every tile by the chain's halo and keeps one grown tile's buffers and
+working set, dominated by `segment.watershed`, within its memory ceiling (2 GiB by default).
+The marker spacing drives the halo, so a large `--max-nucleus-size-um` at a fine pixel size
+makes it wide: 55 µm at 0.25 µm gives 795 px, and a 1000 px tile grown to 2590 px would
+need more than the ceiling. The tile is therefore sized so the grown side stays within
+2048 px, which fits with room to spare. A halo above about 1100 px leaves the 256 px minimum
+tile too large for the ceiling, and the library refuses the run with a message naming the
+sizes; lower `--max-nucleus-size-um` then.
 
 ### 6.2 Large areas
 
@@ -291,6 +305,10 @@ The pixel size is not in the pipeline file; it lives in the workspace. If the sc
 the micrometre values of the CSV and GeoJSON follow the new slide's metadata, while the
 pipeline's pixel parameters assume <v>.
 
+The tile size is not in the file either. If the script printed a tile below 1024 px, the
+chain's halo is wide, and the command-line tool, which uses the slide's own tile size or 1024 px,
+may refuse the run as above the memory ceiling.
+
 ## 9. Troubleshooting
 
 | Symptom | Likely cause | What to try |
@@ -302,6 +320,7 @@ pipeline's pixel parameters assume <v>.
 | Large nuclei split into pieces | Marker distance too small for them | Raise `--nucleus-diameter-um` (for example 4) |
 | Large nuclei missing (brightfield) | Wider than `--max-nucleus-size-um`, so removed | Raise it (for example 20–25 for tumour nuclei) |
 | The run fails at `segment.watershed` | `--keep-large-areas` with a large stained area | Drop `--keep-large-areas` |
+| `above the memory ceiling` naming a tile grown by the chain's halo | `--max-nucleus-size-um` so large at this pixel size that even the 256 px minimum tile does not fit | Lower `--max-nucleus-size-um` (see [section 6.1](#61-derived-pixel-parameters)) |
 | `cannot tell the nuclear channel` | No single DAPI/Hoechst channel name | `--nuclear-channel <index or name>` |
 | `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |
 | `--overlay needs --roi` | A whole-slide overlay is not readable | Add `--roi`, or open `nuclei.geojson` in QuPath |

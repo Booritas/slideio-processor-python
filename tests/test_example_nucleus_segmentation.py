@@ -306,3 +306,48 @@ def test_workspace_pixel_size_helper(example):
     assert example.workspace_pixel_size(Scene((0.0, 0.0)), 0.25) == 0.25         # uncalibrated
     assert example.workspace_pixel_size(Scene((0.25e-6, 0.5e-6)), 0.25) == 0.25  # x and y disagree
     assert example.workspace_pixel_size(Scene((0.25e-6, 0.25e-6)), None) is None
+
+
+def test_chain_halo_matches_the_library(example, parse):
+    """The failing case of 2026-12-06: 0.25 um pixels and a 55 um largest nucleus. The library
+    reported a chain halo of 795 px per side (a 1000 px tile grown to 2590)."""
+    args = parse("--pixel-size-um", "0.25", "--max-nucleus-size-um", "55",
+                 "--threshold-method", "percentile")
+    threshold = example.resolve_threshold(args, "brightfield", "uint8")
+    assert example.chain_halo_px(0.25, args, "brightfield", threshold) == 795
+
+
+def test_tile_keeps_the_grown_tile_within_the_context_budget(example):
+    assert example.tile_size_px(235) == example.MAX_TILE_PX           # the default sizes at 0.25 um
+    assert example.tile_size_px(795) + 2 * 795 <= example.MAX_CONTEXT_PX
+    assert example.tile_size_px(795) == 458
+    assert example.tile_size_px(10_000) == example.MIN_TILE_PX        # the library's check decides
+
+
+def test_runs_with_a_wide_halo_on_a_large_tile(example, large_stained_slide, tmp_path):
+    """A 55 um largest nucleus at 0.25 um gives a 795 px halo; on the slide's own 1200 px tile
+    the watershed's working set would exceed the library's 2 GiB ceiling, so the script picks a
+    smaller tile."""
+    example.main([str(large_stained_slide), "--workspace", str(tmp_path / "ws"),
+                  "--out", str(tmp_path / "out"), "--pixel-size-um", "0.25",
+                  "--max-nucleus-size-um", "55"])
+    with open(tmp_path / "out" / "nuclei.geojson", encoding="utf-8") as f:
+        assert len(json.load(f)["features"]) == 16
+
+
+def test_chain_halo_agrees_with_the_library_for_adaptive(example, large_stained_slide, tmp_path):
+    """A 300 um largest nucleus at 0.25 um gives a halo too wide for the 256 px minimum tile,
+    and the library's refusal names the grown side: 256 + 2 x 4737 (blur 3, adaptive window
+    1025 // 2, hole 12, opening 2 x 4, large-area limit 1200, distance cap 601, watershed
+    2 x 1200 + 1), which checks chain_halo_px against the library's own sum."""
+    from slideio_processor.errors import StageError
+
+    args = example.build_parser().parse_args(
+        [str(large_stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+         "--pixel-size-um", "0.25", "--max-nucleus-size-um", "300", "--threshold-method", "adaptive"])
+    threshold = example.resolve_threshold(args, "brightfield", "uint8")
+    assert example.chain_halo_px(0.25, args, "brightfield", threshold) == 4737
+    with pytest.raises(StageError, match=r"256 x 256 level pixels \(9730 x 9730 with the chain's halo\)"):
+        example.main([str(large_stained_slide), "--workspace", str(tmp_path / "ws"),
+                      "--out", str(tmp_path / "out"), "--pixel-size-um", "0.25",
+                      "--max-nucleus-size-um", "300", "--threshold-method", "adaptive"])
