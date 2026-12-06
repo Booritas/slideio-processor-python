@@ -175,8 +175,53 @@ itself.
     channel type's range: 5 for 8-bit, 1311 for 16-bit.
   - A local cut-off keeps packed nuclei apart: where cells crowd, the space between nuclei is
     often brighter than the nuclei of sparse tissue.
+  - `--threshold-offset` is described in [section 5.2](#52-the-adaptive-offset).
 
-### 5.2 Which method to use (brightfield)
+### 5.2 The adaptive offset
+
+`--threshold-offset` is the margin by which a pixel must stand out from its own
+neighbourhood to count as nucleus. It applies to `--threshold-method adaptive` only; with any
+other method it is refused.
+
+For every pixel the operation `pixel.threshold_adaptive` takes the mean of a square window
+centred on it and keeps the pixel when
+
+```
+pixel value > window mean + offset
+```
+
+(The library's own parameter is subtracted from the mean, so the script passes it negated;
+`nuclei_pipeline.json` therefore shows `offset: -0.2` for the brightfield default.)
+
+- A **larger offset** demands that a nucleus be more clearly denser (brightfield) or brighter
+  (fluorescence) than its surroundings, so fewer pixels pass. Raise it when stroma, background
+  texture or autofluorescence is picked up as nuclei.
+- A **smaller offset** is more permissive. Lower it when faint nuclei are missed. Zero keeps
+  anything above its local mean; a negative value admits pixels below it, which is rarely
+  useful.
+- The comparison is local, so the offset does not have to follow the overall staining
+  intensity of the slide the way a fixed value does. That is why `adaptive` is the
+  fluorescence default.
+
+The offset is in the units of the plane being thresholded:
+
+| Mode | Plane | Unit | Default |
+|---|---|---|---|
+| brightfield | hematoxylin after deconvolution and blur | optical density | 0.2 |
+| fluorescence | the nuclear channel after blur | the scene's pixel units | 2 % of the type's range: 5 for 8-bit, 1311 for 16-bit |
+
+In fluorescence `--nuclear-offset` is the same option under a mode-specific name; giving both
+is refused, and `--nuclear-offset` is refused in brightfield. A fluorescence channel that is
+neither 8-bit nor 16-bit has no default, so pass an offset or a fixed value.
+
+The window is not a separate option. It follows from `--max-nucleus-size-um` and the pixel
+size (see [section 6.1](#61-derived-pixel-parameters)): about one largest nucleus wide in
+fluorescence, twice that in brightfield, made odd and capped at 1025 px. With the defaults at
+0.25 µm that is 61 px in fluorescence and 121 px in brightfield. A window about the size of
+a nucleus makes the local mean a mix of nucleus and surroundings, which is what keeps packed
+nuclei apart: where cells crowd, the mean is high and the cut-off rises with it.
+
+### 5.3 Which method to use (brightfield)
 
 No single fixed hematoxylin value fits every slide. On the 14 MoNuSeg images (1000 × 1000
 crops, 0.25 µm pixels), the best fixed value ranges from 0.4 to 1.0. Estimating the cut-off
@@ -200,7 +245,7 @@ The methods fail in different places:
 
 Check the choice on an overlay of a few regions per staining batch.
 
-### 5.3 Invalid combinations
+### 5.4 Invalid combinations
 
 The script stops with a message, rather than ignoring an option, when:
 
@@ -357,7 +402,7 @@ python examples/nucleus_segmentation.py TCGA-AO-A0J2-01A-01-BSA.tif --workspace 
 | `--threshold-classes` | 3 | multi-otsu: 2–5 |
 | `--threshold-cut` | classes − 1 | multi-otsu: boundary used |
 | `--threshold-percentile` | 75 | percentile: 0–100 |
-| `--threshold-offset` | 0.2 OD / 2 % of range | adaptive offset |
+| `--threshold-offset` | 0.2 OD / 2 % of range | adaptive: how far above its window mean a nucleus pixel lies ([section 5.2](#52-the-adaptive-offset)) |
 | `--hematoxylin-threshold` | — | Brightfield spelling of `--threshold-value` |
 | `--nuclear-channel` | DAPI/Hoechst by name | Fluorescence: channel index or name |
 | `--nuclear-threshold` | — | Fluorescence spelling of `--threshold-value` |
