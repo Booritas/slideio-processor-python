@@ -520,3 +520,37 @@ def test_refine_pipeline_file(example, clumped_slide, tmp_path, capsys):
     with Workspace.open_read_only(tmp_path / "ws") as ws:
         median = float(np.median([o.measurements["area"] for o in ws.objects(layer="nuclei_raw")]))
     assert queries[0]["atLeast"] == [{"name": "area", "value": pytest.approx(1.8 * median)}]
+
+
+def test_refine_overlay_shows_splits_and_raw_outlines(example, clumped_slide, tmp_path):
+    import numpy as np
+    import slideio
+    from PIL import Image
+
+    # Three single discs (centres x 150, 270, 390 at y 200) set the median; the first line
+    # of three discs (centres (200, 600), (210, 600), (220, 600)) is the clump.
+    roi = (100, 150, 320, 500)
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1",
+                              "--roi", ",".join(map(str, roi)), "--overlay"))
+    out = tmp_path / "out"
+    pixels = np.asarray(Image.open(out / "nuclei_overlay.png").convert("RGB"))
+    green = np.all(pixels == (0, 255, 0), axis=-1)
+    # The refined pieces' cut lines run across the line's middle rows, where the raw clump
+    # has no outline.
+    assert green[445:456, 102:108].any() and green[445:456, 112:118].any()
+
+    # An outline only the raw layer has is drawn in red: add a square to the raw export.
+    with open(out / "nuclei_raw.geojson", encoding="utf-8") as f:
+        raw = json.load(f)
+    square = [[[260, 560], [290, 560], [290, 590], [260, 590], [260, 560]]]
+    raw["features"].append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": square},
+                            "properties": {}})
+    with open(tmp_path / "raw_plus.geojson", "w", encoding="utf-8") as f:
+        json.dump(raw, f)
+    scene = slideio.open_slide(str(clumped_slide), "GDAL").get_scene(0)
+    example.save_overlay(scene, roi, out / "nuclei.geojson", tmp_path / "check.png",
+                         raw_geojson_path=tmp_path / "raw_plus.geojson")
+    pixels = np.asarray(Image.open(tmp_path / "check.png").convert("RGB"))
+    red = np.all(pixels == (255, 0, 0), axis=-1)
+    assert red[410:441, 160].all()          # the square's left side, x 260
+    assert not red[440:461, 80:140].any()   # raw and refined outlines agree around the clump

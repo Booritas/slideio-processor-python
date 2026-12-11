@@ -1,6 +1,7 @@
 """Nucleus segmentation on an H&E or fluorescence whole-slide image with slideio-processor.
 
-Runs two stages in one workspace, both from the library's built-in operations:
+Runs two stages in one workspace (three with --refine), all from the library's built-in
+operations:
 
   tissue   segment.tissue_detect at a coarse level, as in tissue_detection.py
   nuclei   at full resolution, restricted to the tissue:
@@ -26,6 +27,16 @@ Runs two stages in one workspace, both from the library's built-in operations:
            script sets the tile from the chain's halo (see tile_size_px), so a wide
            --max-nucleus-size-um at a fine pixel size stays within the library's memory
            ceiling.
+  --refine (brightfield only): the watershed writes the primitive layer nuclei_raw, and
+  nuclei   is segment.refine_objects over it: a raw nucleus at least --clump-area-factor
+           (1.8) times the median raw area is a clump; its blurred hematoxylin, weighted
+           by the distance to its edge (pixel.distance_weight), is flooded again from one
+           marker per peak (segment.watershed), and the split is kept where the clump is
+           narrow at the cut (--neck-ratio, 0.85). Every other raw nucleus passes through
+           unchanged. The script prints
+             refinement: <raw> raw -> <refined> nuclei: <r> removed, <a> added by splits,
+             <k> kept whole, <o> oversize
+           where added = refined - (raw - removed).
 
 and writes:
 
@@ -33,6 +44,8 @@ and writes:
                          QuPath and slideio-view can import
   <out>/nuclei.csv       one row per nucleus: area and perimeter (and micrometre values
                          when the slide reports its pixel size)
+  <out>/nuclei_raw.geojson
+                         (with --refine) the raw nuclei, before refinement
   <out>/nuclei_pipeline.json
                          both stages and the exports as a pipeline file, to run on other
                          slides with `slideio-processor run --pipeline ... --slide ...`
@@ -42,7 +55,9 @@ and writes:
                          tile below 1024 px may exceed the memory ceiling there)
   <out>/nuclei_overlay.png
                          (with --overlay and --roi, needs Pillow) the nuclei drawn over
-                         the region of interest
+                         the region of interest in green; with --refine the raw nuclei
+                         first, in red, so a red outline left visible is one refinement
+                         changed
 
 The parameters in pixels follow from the slide's pixel size and three sizes in micrometres:
 the typical nucleus diameter, the largest nucleus, and the smallest kept. segment.watershed
@@ -553,9 +568,12 @@ def print_progress(name, fraction, done, total):
     print(f"\r{name}: {fraction:6.1%} ({done}/{total} tiles)", end="", file=sys.stderr, flush=True)
 
 
-def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=2000):
-    """Draws the outlines of the GeoJSON export over the region of interest. With a nuclear
-    channel, the background is that channel stretched to its 99.5th percentile, as grey."""
+def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=2000,
+                 raw_geojson_path=None):
+    """Draws the outlines of the GeoJSON export over the region of interest, in green. With a
+    nuclear channel, the background is that channel stretched to its 99.5th percentile, as
+    grey. With raw_geojson_path (--refine), the raw nuclei are drawn first, in red: a red
+    outline that stays visible is a raw nucleus refinement changed or removed."""
     import json
 
     import numpy as np
@@ -573,14 +591,17 @@ def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=200
             top = max(grey.max(), 1.0)
         image = Image.fromarray((np.clip(grey / top, 0, 1) * 255).astype(np.uint8)).convert("RGB")
     draw = ImageDraw.Draw(image)
-    with open(geojson_path, encoding="utf-8") as f:
-        features = json.load(f)["features"]
-    for feature in features:
-        geometry = feature["geometry"]
-        polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
-        for polygon in polygons:
-            points = [((px - x0) * scale, (py - y0) * scale) for px, py in polygon[0]]
-            draw.line(points + points[:1], fill=(0, 255, 0), width=1)
+    layers = [(raw_geojson_path, (255, 0, 0))] if raw_geojson_path is not None else []
+    for path, colour in layers + [(geojson_path, (0, 255, 0))]:
+        with open(path, encoding="utf-8") as f:
+            features = json.load(f)["features"]
+        for feature in features:
+            geometry = feature["geometry"]
+            polygons = (geometry["coordinates"] if geometry["type"] == "MultiPolygon"
+                        else [geometry["coordinates"]])
+            for polygon in polygons:
+                points = [((px - x0) * scale, (py - y0) * scale) for px, py in polygon[0]]
+                draw.line(points + points[:1], fill=colour, width=1)
     image.save(png_path)
 
 
@@ -865,8 +886,10 @@ def main(argv=None):
         print(f"wrote {args.out}/nuclei.geojson, nuclei.csv{raw_file}, nuclei_pipeline.json")
 
     if args.overlay:
+        raw_path = os.path.join(args.out, "nuclei_raw.geojson") if args.refine else None
         save_overlay(scene, roi, os.path.join(args.out, "nuclei.geojson"),
-                     os.path.join(args.out, "nuclei_overlay.png"), channel)
+                     os.path.join(args.out, "nuclei_overlay.png"), channel,
+                     raw_geojson_path=raw_path)
         print(f"wrote {args.out}/nuclei_overlay.png")
 
 
