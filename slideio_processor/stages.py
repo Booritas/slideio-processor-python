@@ -7,11 +7,12 @@ import json
 import math
 import numbers
 import types
-from typing import List, Mapping, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple, Union
 
 from . import _geometry
 from ._loader import load_native
 from .errors import InvalidArgumentError
+from .objects import ObjectQuery
 from .operation import Operation
 from .pipeline_file import _text
 
@@ -221,12 +222,27 @@ def _mapping(value, what):
     return dict(value)
 
 
+def _raster_query(query, binding):
+    """query, checked as a reads_layers_as_raster entry: it must name its layer, and may
+    neither limit nor include in-flight stages (the library refuses both)."""
+    where = f"StageDefinition: reads_layers_as_raster[{binding!r}]"
+    if query.layer is None:
+        raise InvalidArgumentError(f"{where}: the query must set layer")
+    if query.limit is not None:
+        raise InvalidArgumentError(f"{where}: the query must not set limit, got {query.limit!r}")
+    if query.include_in_flight:
+        raise InvalidArgumentError(f"{where}: the query must not set include_in_flight")
+    return query
+
+
 @dataclasses.dataclass(frozen=True)
 class StageDefinition:
     """A stage by names: what it computes (pipeline) and the layers and rasters it reads
     and writes. reads_rasters maps a binding name to a raster; reads_layers_as_raster maps a
-    binding name to (layer, LayerRasterContent). The workspace resolves every name when the
-    stage is declared."""
+    binding name to (layer, LayerRasterContent), where layer is a layer name or an ObjectQuery
+    whose layer is set: the binding then holds only the objects the query selects (limit and
+    include_in_flight are refused). The workspace resolves every name when the stage is
+    declared."""
 
     name: str
     pipeline: PipelineSpec
@@ -236,7 +252,7 @@ class StageDefinition:
     depends_on: Tuple[str, ...] = ()
     writes_raster: Optional[str] = None
     reads_rasters: Mapping[str, str] = dataclasses.field(default_factory=dict)
-    reads_layers_as_raster: Mapping[str, Tuple[str, LayerRasterContent]] = dataclasses.field(default_factory=dict)
+    reads_layers_as_raster: Mapping[str, Tuple[Union[str, ObjectQuery], LayerRasterContent]] = dataclasses.field(default_factory=dict)
     restrict_to_layer: Optional[str] = None
 
     def __post_init__(self):
@@ -272,7 +288,15 @@ class StageDefinition:
             except ValueError:
                 raise InvalidArgumentError(f"StageDefinition: reads_layers_as_raster[{binding!r}]: "
                                            f"{content!r} is not a LayerRasterContent") from None
-            layers[binding] = (_definition_name(layer, "a layer in reads_layers_as_raster"), content)
+            if isinstance(layer, ObjectQuery):
+                layers[binding] = (_raster_query(layer, binding), content)
+                continue
+            try:
+                layer = _definition_name(layer, "a layer in reads_layers_as_raster")
+            except TypeError:
+                raise TypeError(f"StageDefinition: reads_layers_as_raster[{binding!r}]: the layer must be "
+                                f"a str or an ObjectQuery, got {layer!r}") from None
+            layers[binding] = (layer, content)
         put(self, "reads_layers_as_raster", types.MappingProxyType(layers))
 
 
@@ -316,5 +340,7 @@ def _declare(handle, definition):
         list(definition.reads_layers), list(definition.writes_layers), list(definition.annotates_layers),
         list(definition.depends_on), definition.writes_raster,
         list(definition.reads_rasters.items()),
-        [(binding, layer, int(content)) for binding, (layer, content) in definition.reads_layers_as_raster.items()],
+        [(binding, layer.layer, int(content), layer._native()) if isinstance(layer, ObjectQuery)
+         else (binding, layer, int(content), None)
+         for binding, (layer, content) in definition.reads_layers_as_raster.items()],
         definition.restrict_to_layer)

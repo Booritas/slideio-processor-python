@@ -247,3 +247,82 @@ def test_histogram_threshold_operations_run(blob_slide, tmp_path, name, paramete
         ws.declare_stage(StageDefinition("nuclei", spec, writes_layers=("nuclei",)))
         ws.run_stage("nuclei")
         assert ws.count(layer="nuclei") == 9
+
+
+# --- reads_layers_as_raster through an ObjectQuery (design 2026-12-11 §4.1) ---
+
+from slideio_processor import ObjectQuery  # noqa: E402
+
+_ANCHOR = LayerRasterContent.OBJECT_ANCHOR
+
+
+def test_query_entry_is_kept():
+    q = ObjectQuery(layer="raw", at_least={"area": 50.0})
+    d = StageDefinition("s", nuclei_spec(), writes_layers=("out",),
+                        reads_layers_as_raster={"sel": (q, _ANCHOR)})
+    assert d.reads_layers_as_raster["sel"] == (q, _ANCHOR)
+
+
+@pytest.mark.parametrize("query", [ObjectQuery(at_least={"area": 1.0}),
+                                   ObjectQuery(layer="raw", limit=5),
+                                   ObjectQuery(layer="raw", include_in_flight=True)])
+def test_query_entry_refused(query):
+    with pytest.raises(InvalidArgumentError, match="'sel'"):
+        StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (query, _ANCHOR)})
+
+
+def test_query_entry_of_wrong_type_refused():
+    with pytest.raises(TypeError, match="'sel'"):
+        StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (3.5, _ANCHOR)})
+
+
+def _query_workspace(ws):
+    _declare_nuclei(ws)
+    ws.run_stage("nuclei")
+    ws.declare_layer("out")
+
+
+def _selecting(query, name="sel"):
+    return StageDefinition(name, nuclei_spec(), writes_layers=("out",), restrict_to_layer="nuclei",
+                           reads_layers_as_raster={"sel": (query, _ANCHOR)})
+
+
+def test_declared_query_is_in_the_record(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        info = ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 10.0})))
+        entry = json.loads(info.record)["readsLayersAsRaster"][0]
+        assert entry["query"]["atLeast"] == [{"name": "area", "value": 10.0}]
+        plain = ws.declare_stage(StageDefinition(
+            "plain", nuclei_spec(), writes_layers=("out",),
+            reads_layers_as_raster={"sel": ("nuclei", _ANCHOR)}))
+        assert "query" not in json.loads(plain.record)["readsLayersAsRaster"][0]
+
+
+def test_query_with_unknown_stage_refused(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        with pytest.raises(InvalidArgumentError, match="'later'"):
+            ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", stage="later")))
+
+
+def test_query_with_unrecorded_measurement_is_accepted(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"nothing.yet": 1.0})))
+        ws.run_stage("sel")
+
+
+def test_same_query_redeclared_is_same_declaration(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 10.0})))
+        ws.run_stage("sel")
+        # The same query is the same declaration: the completed stage stays current.
+        again = ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 10.0})))
+        assert again.status is StageStatus.COMPLETE and again.stale is False
+        # A changed bound is a changed declaration: the library replaces it and marks it stale.
+        changed = ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 11.0})))
+        assert changed.stale is True
+        assert json.loads(changed.record)["readsLayersAsRaster"][0]["query"]["atLeast"] == [
+            {"name": "area", "value": 11.0}]
