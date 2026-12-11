@@ -104,6 +104,18 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
 `test_run_stage.py`, `test_objects.py`, `test_scene_handle.py`, `test_workspace_export.py`;
 `tests/support/workspaces.py` and the `nuclei_workspace` fixture.
 
+- Object refinement (design `docs/superpowers/specs/2026-12-11-refine-objects-bindings-design.md`):
+  a `reads_layers_as_raster` entry is `(layer name | ObjectQuery, LayerRasterContent)`; a query
+  must set `layer` and neither `limit` nor `include_in_flight` (`stages._raster_query`). The
+  query helpers `QueryArgs`, `queryArgsOf` (GIL held) and `buildQuery` (GIL released) live in
+  `src/queries.hpp/.cpp`, shared by `src/objects.cpp` and `_declare_stage` in `src/stages.cpp`,
+  which converts its entries with the GIL held and releases it for the library calls.
+  `StageRunResult` and `StageResult` carry `dropped_pixels`, `removed_objects`,
+  `kept_whole_objects`, `oversize_objects` after `truncated_objects`. `RefineAction`
+  (`stages.py`) spells one `segment.refine_objects` action; `PipelineSpec.add` stores a list of
+  them as JSON text. It refuses Python operations, by class or by a name in
+  `operation._python_operation_names` (filled by `Operation.__init_subclass__`). Tests:
+  `tests/test_refine_objects.py`.
 - Names, not ids: every public call takes and returns layer, stage and raster names; the
   native layer resolves them and an unknown name raises `InvalidArgumentError` naming it.
 - GIL rule: every native call that reaches the store, the workspace, a cursor, a stage run or an
