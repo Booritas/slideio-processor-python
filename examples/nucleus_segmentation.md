@@ -109,8 +109,9 @@ Everything goes to `--out`, which is created if it is missing.
 |---|---|
 | `nuclei.geojson` | One polygon per nucleus in level-0 pixel coordinates. QuPath and slideio-view can import it. |
 | `nuclei.csv` | One row per nucleus with area and perimeter, plus micrometre values, from the pixel size printed on the console |
-| `nuclei_pipeline.json` | Both stages and both exports as a pipeline file, to run on other slides (see [section 8](#8-reusing-the-settings-on-other-slides)) |
-| `nuclei_overlay.png` | Written with `--overlay` (which needs `--roi`). Green outlines over the region, scaled to at most 2000 px wide. Fluorescence shows the nuclear channel in grey, stretched to its 99.5th percentile. |
+| `nuclei_raw.geojson` | With `--refine`: the raw nuclei before refinement (see [section 6.3](#63-refinement---refine)) |
+| `nuclei_pipeline.json` | Both stages (three with `--refine`) and the exports as a pipeline file, to run on other slides (see [section 8](#8-reusing-the-settings-on-other-slides)) |
+| `nuclei_overlay.png` | Written with `--overlay` (which needs `--roi`). Green outlines over the region, scaled to at most 2000 px wide. Fluorescence shows the nuclear channel in grey, stretched to its 99.5th percentile. With `--refine`, the raw nuclei are drawn first in red. |
 
 Console output looks like this (the numbers are illustrative):
 
@@ -321,6 +322,67 @@ The spacing differs by mode:
     segmented as an object.
   - The two large-area options are refused in this mode.
 
+### 6.3 Refinement (`--refine`)
+
+The watershed splits touching nuclei at the dips of the distance transform. Two nuclei that
+overlap so much that their union has a single peak stay one object, about twice the size of
+a nucleus. `--refine` (brightfield only) adds a third stage that looks at such objects again
+with `segment.refine_objects`:
+
+```
+python examples/nucleus_segmentation.py slide.svs --workspace ws --out out --refine
+```
+
+- The watershed writes `nuclei_raw` instead of `nuclei`, a primitive layer, so every refined
+  nucleus records the raw object it came from.
+- After it runs, the script takes the median area of the raw nuclei. A raw nucleus of at
+  least `--clump-area-factor` (default 1.8) times that median is a **clump**.
+- In a clump, the blurred hematoxylin is weighted by the distance to the clump's edge
+  (`pixel.distance_weight`, up to one nucleus radius) and flooded again from one marker per
+  peak (`segment.watershed`, markers at least 0.4 radius apart). Pieces smaller than 0.3 of
+  the median area, or than `--min-area-um2`, are merged back.
+- The split is kept only where the clump is narrow at the cut: the cut is at most
+  `--neck-ratio` (default 0.85) times as wide as the narrower piece. Otherwise the clump is
+  kept whole. `--neck-ratio 1` accepts every split.
+- Every other raw nucleus passes through unchanged. A nucleus is written once, with the area
+  and perimeter of the result.
+
+The console reports the counts. On a 1000 × 1000 px H&E crop (MoNuSeg, 0.25 µm per pixel):
+
+```
+stage nuclei_raw: 523 objects written
+stage nuclei: 562 objects written
+refinement: 523 raw -> 562 nuclei: 0 removed, 39 added by splits, 29 kept whole, 0 oversize
+```
+
+With `--neck-ratio 1` the same crop gives `81 added by splits, 3 kept whole`. The neck test
+decides how many clumps are cut; a higher value also cuts a single elongated nucleus, so
+check an overlay before raising it.
+
+`added by splits` is `refined - (raw - removed)`. `kept whole` counts clumps the neck test
+refused. `oversize` counts raw nuclei wider or taller than the largest object the stage refines
+(six nucleus radii, and at least `--max-nucleus-size-um`); they pass through unrefined. In
+brightfield with the default `--remove-large-areas` no raw nucleus is that large, so it stays 0.
+
+Check the effect with `--overlay`: the raw nuclei are drawn first in red, the refined ones
+over them in green. Where the two agree only green shows; a red outline left visible marks a
+raw nucleus that refinement changed, and green lines across a former clump are its cuts.
+
+Notes:
+
+- The clump bound is a number in the stage, from this slide's median. A re-run with the same
+  raw nuclei keeps the refinement (`refinement: 523 raw -> 562 nuclei (up to date)`); a
+  change that alters the raw nuclei changes the median and runs it again.
+- The refinement stage holds a whole clump and its surroundings in memory, so with
+  `--refine` the tile may be smaller than without (the script prints both halos).
+- Without `--refine`, `--clump-area-factor` and `--neck-ratio` are refused, and the output is
+  the same as before. Running without `--refine` in a workspace refined earlier replaces the
+  stages again; the `nuclei_raw` stage stays in the workspace but is left out of
+  `nuclei_pipeline.json`, and an earlier `nuclei_raw.geojson` in `--out` is not removed.
+- The refinement selects clumps by area only. A selection by stain intensity (to remove
+  pale non-nuclei) would need the hematoxylin mean per raw nucleus, which the watershed
+  does not record: its own input is the distance transform.
+
 ## 7. Workspace and re-runs
 
 `--workspace` is created when it is missing and reused when it exists. Each stage is
@@ -349,6 +411,10 @@ The pixel size is not in the pipeline file; it lives in the workspace. If the sc
 `pixel size: <v> um (override)`, pass the same value with `--pixel-size-um <v>`. Otherwise
 the micrometre values of the CSV and GeoJSON follow the new slide's metadata, while the
 pipeline's pixel parameters assume <v>.
+
+With `--refine`, the clump bound in the file is a fixed area from the first slide's median
+raw nucleus (an `atLeast` area bound on the `clumps` query). On a slide with other nucleus
+sizes, regenerate the file there with the script.
 
 The tile size is not in the file either. If the script printed a tile below 1024 px, the
 chain's halo is wide, and the command-line tool, which uses the slide's own tile size or 1024 px,
@@ -412,6 +478,9 @@ python examples/nucleus_segmentation.py TCGA-AO-A0J2-01A-01-BSA.tif --workspace 
 | `--max-nucleus-size-um` | 15 | Largest nucleus width or height |
 | `--remove-large-areas` / `--keep-large-areas` | remove | Brightfield: large-area removal on or off |
 | `--min-area-um2` | 5 | Smallest nucleus kept |
+| `--refine` | off | Brightfield: refine the nuclei, splitting clumps ([section 6.3](#63-refinement---refine)) |
+| `--clump-area-factor` | 1.8 | With `--refine`: a clump is at least this times the median area (above 1) |
+| `--neck-ratio` | 0.85 | With `--refine`: largest cut width per narrower piece width kept as a split (0 to 1) |
 | `--slide-id` | empty | Id written in the exports; not patient-identifying |
 | `--overlay` | off | Write `nuclei_overlay.png` (needs `--roi` and Pillow) |
 

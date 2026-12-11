@@ -1,6 +1,7 @@
 """Nucleus segmentation on an H&E or fluorescence whole-slide image with slideio-processor.
 
-Runs two stages in one workspace, both from the library's built-in operations:
+Runs two stages in one workspace (three with --refine), all from the library's built-in
+operations:
 
   tissue   segment.tissue_detect at a coarse level, as in tissue_detection.py
   nuclei   at full resolution, restricted to the tissue:
@@ -26,6 +27,16 @@ Runs two stages in one workspace, both from the library's built-in operations:
            script sets the tile from the chain's halo (see tile_size_px), so a wide
            --max-nucleus-size-um at a fine pixel size stays within the library's memory
            ceiling.
+  --refine (brightfield only): the watershed writes the primitive layer nuclei_raw, and
+  nuclei   is segment.refine_objects over it: a raw nucleus at least --clump-area-factor
+           (1.8) times the median raw area is a clump; its blurred hematoxylin, weighted
+           by the distance to its edge (pixel.distance_weight), is flooded again from one
+           marker per peak (segment.watershed), and the split is kept where the clump is
+           narrow at the cut (--neck-ratio, 0.85). Every other raw nucleus passes through
+           unchanged. The script prints
+             refinement: <raw> raw -> <refined> nuclei: <r> removed, <a> added by splits,
+             <k> kept whole, <o> oversize
+           where added = refined - (raw - removed).
 
 and writes:
 
@@ -33,6 +44,8 @@ and writes:
                          QuPath and slideio-view can import
   <out>/nuclei.csv       one row per nucleus: area and perimeter (and micrometre values
                          when the slide reports its pixel size)
+  <out>/nuclei_raw.geojson
+                         (with --refine) the raw nuclei, before refinement
   <out>/nuclei_pipeline.json
                          both stages and the exports as a pipeline file, to run on other
                          slides with `slideio-processor run --pipeline ... --slide ...`
@@ -42,7 +55,9 @@ and writes:
                          tile below 1024 px may exceed the memory ceiling there)
   <out>/nuclei_overlay.png
                          (with --overlay and --roi, needs Pillow) the nuclei drawn over
-                         the region of interest
+                         the region of interest in green; with --refine the raw nuclei
+                         first, in red, so a red outline left visible is one refinement
+                         changed
 
 The parameters in pixels follow from the slide's pixel size and three sizes in micrometres:
 the typical nucleus diameter, the largest nucleus, and the smallest kept. segment.watershed
@@ -130,8 +145,9 @@ import os
 import sys
 
 import slideio
-from slideio_processor import (Configuration, ExportSpec, PipelineFile, PipelineSpec,
-                               StageDefinition, StageStatus, Workspace)
+from slideio_processor import (Configuration, ExportSpec, LayerRasterContent, ObjectQuery,
+                               PipelineFile, PipelineSpec, RefineAction, StageDefinition,
+                               StageStatus, Workspace)
 
 # SlideIO has no automatic driver: pick one from the file name.
 _DRIVERS = [
@@ -146,6 +162,12 @@ TYPE_RANGE = {"uint8": 255.0, "uint16": 65535.0}
 DEFAULT_OFFSET = 0.02       # of the channel type's range
 TISSUE = "tissue"
 NUCLEI = "nuclei"
+# With --refine: the watershed's nuclei, before refinement (a primitive layer, so that every
+# refined nucleus records the raw object it came from).
+RAW = "nuclei_raw"
+# --refine's defaults, from the library's refinement spike (an H&E lymphoid aggregate).
+DEFAULT_CLUMP_AREA_FACTOR = 1.8
+DEFAULT_NECK_RATIO = 0.85
 ASSUMED_PIXEL_UM = 0.25
 
 
@@ -251,6 +273,7 @@ def nuclei_parameters(pixel_um, args, mode="brightfield"):
     # A peak below this is a ragged edge or a thin bridge, not a nucleus.
     marker_floor = 0.3 * radius
     return {
+        "radius": radius,
         "hole_size": math.ceil(2 * radius),
         # segment.watershed's rule for a distance transform: an Ellipse of radius
         # k >= max(minimumMarkerValue, minimumMarkerDistancePx + 1) leaves only objects that
@@ -431,13 +454,49 @@ MAX_TILE_PX = 1024
 MIN_TILE_PX = 256
 
 
-def tile_size_px(halo):
-    """The side of the tiles the nuclei stage runs on, for a chain halo of halo pixels."""
-    return max(MIN_TILE_PX, min(MAX_TILE_PX, MAX_CONTEXT_PX - 2 * halo))
+def tile_size_px(halo, context=MAX_CONTEXT_PX):
+    """The side of the tiles a stage runs on, for a chain halo of halo pixels, keeping the
+    grown tile within context pixels a side."""
+    return max(MIN_TILE_PX, min(MAX_TILE_PX, context - 2 * halo))
 
 
-def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None):
-    """threshold is the (operation, parameters) of resolve_threshold."""
+# segment.refine_objects's working set is about 1170 bytes per grown-tile pixel (the
+# library's figure, from its refusal message), so the refinement stage's grown tile stays
+# within REFINE_CONTEXT_PX a side (1280 px, 1.9 GB). The workspace has one tile size: with
+# --refine it is the smaller of the two stages' sizes.
+REFINE_CONTEXT_PX = 1280
+
+
+def refine_parameters(pixel_um, args, median_area_px):
+    """segment.refine_objects's pixel parameters, from the nucleus radius r and the median
+    raw nucleus area. The clumps watershed's spacing is 3 r: a marker only has to reach its
+    own nucleus, and the stage's halo grows by 4 times the spacing. The largest object
+    refined is at least the raw chain's spacing, the widest raw object, so no clump passes
+    through as oversize; a piece is at least the stage's minimum area, which would drop it."""
+    p = nuclei_parameters(pixel_um, args)
+    r = p["radius"]
+    return {
+        "object_size": min(4096, max(math.ceil(6 * r), p["spacing"])),
+        "distance": math.ceil(r),
+        "marker_distance": max(1, round(0.4 * r)),
+        "spacing": math.ceil(3 * r),
+        "minimum_area": p["minimum_area"],
+        "clump_area": args.clump_area_factor * median_area_px,
+        "minimum_piece_area": max(p["minimum_area"], round(0.3 * median_area_px)),
+    }
+
+
+def refine_halo_px(pixel_um, args):
+    """The refinement stage's halo: the largest object plus its action chain's halo
+    (distance_weight's maximumDistancePx, watershed's 4 * spacing + 1 with Drop)."""
+    q = refine_parameters(pixel_um, args, 0.0)
+    return q["object_size"] + q["distance"] + 4 * q["spacing"] + 1
+
+
+def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None, *, layer=NUCLEI,
+                 measurements="Area,Perimeter"):
+    """threshold is the (operation, parameters) of resolve_threshold. With --refine the
+    stage writes RAW instead, and records Shape too."""
     p = nuclei_parameters(pixel_um, args, mode)
     side = 2 * p["opening_radius"] + 1
     operation, parameters = threshold
@@ -466,18 +525,68 @@ def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None):
             .add("pixel.distance_transform", maximumDistancePx=p["distance_cap"])
             .add("segment.watershed", minimumMarkerDistancePx=p["marker_distance"],
                  maximumMarkerSpacingPx=p["spacing"], minimumMarkerValue=p["marker_floor"],
-                 minimumAreaPx=p["minimum_area"], measurements="Area,Perimeter"))
+                 minimumAreaPx=p["minimum_area"], measurements=measurements))
     # Restricted to the tissue regions: tiles outside them are never read.
-    return StageDefinition(NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=TISSUE)
+    return StageDefinition(layer, spec, writes_layers=(layer,), restrict_to_layer=TISSUE)
+
+
+def refine_stage(roi, pixel_um, args, median_area_px):
+    """Stage nuclei with --refine: segment.refine_objects over the raw nuclei. A raw nucleus
+    of at least --clump-area-factor times the median area is a clump: the hematoxylin under
+    it, weighted by the distance to its edge, is flooded again from one marker per peak, and
+    the split is kept where the clump is narrow enough at the cut (--neck-ratio). Every other
+    raw nucleus passes through unchanged."""
+    q = refine_parameters(pixel_um, args, median_area_px)
+    clumps = RefineAction("clumps", operations=[
+        ("pixel.distance_weight", {"maximumDistancePx": q["distance"]}),
+        ("segment.watershed", {"minimumMarkerDistancePx": q["marker_distance"],
+                               "maximumMarkerSpacingPx": q["spacing"],
+                               "unreachedForeground": "Drop"})],
+        minimum_piece_area_px=q["minimum_piece_area"], maximum_neck_ratio=args.neck_ratio)
+    spec = (PipelineSpec(analysis_level=0, roi=roi)
+            # The action chain receives these planes: hematoxylin (flooded) and eosin.
+            .add("pixel.stain_deconvolution")
+            .add("pixel.gaussian_blur", sigma=BLUR_SIGMA)
+            .add("segment.refine_objects", auxiliaryName="all", maximumObjectSizePx=q["object_size"],
+                 oversizeObjects="Keep", minimumAreaPx=q["minimum_area"], measurements="Area,Perimeter",
+                 actions=[clumps]))
+    anchor = LayerRasterContent.OBJECT_ANCHOR
+    return StageDefinition(
+        NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=RAW,
+        reads_layers_as_raster={"all": (RAW, anchor),
+                                "clumps": (ObjectQuery(layer=RAW, at_least={"area": q["clump_area"]}), anchor)})
+
+
+def without_raw_stage(pipeline):
+    """The pipeline file without the stage and layer RAW, which a --refine run leaves in the
+    workspace (it has no way to drop a stage): a run without --refine reads neither."""
+    import json
+
+    data = json.loads(pipeline.to_json())
+    data["stages"] = [s for s in data["stages"] if s["stage"] != RAW]
+    data["layers"] = [layer for layer in data["layers"] if layer["name"] != RAW]
+    return PipelineFile.from_json(json.dumps(data))
+
+
+def median_area(ws, layer):
+    """The median area of the layer's objects in level pixels, 0.0 when it has none."""
+    import numpy as np
+
+    areas = [batch.measurements["area"] for batch in ws.batches(layer=layer, measurements=["area"])]
+    values = np.concatenate(areas) if areas else np.empty(0)
+    return float(np.median(values)) if values.size else 0.0
 
 
 def print_progress(name, fraction, done, total):
     print(f"\r{name}: {fraction:6.1%} ({done}/{total} tiles)", end="", file=sys.stderr, flush=True)
 
 
-def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=2000):
-    """Draws the outlines of the GeoJSON export over the region of interest. With a nuclear
-    channel, the background is that channel stretched to its 99.5th percentile, as grey."""
+def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=2000,
+                 raw_geojson_path=None):
+    """Draws the outlines of the GeoJSON export over the region of interest, in green. With a
+    nuclear channel, the background is that channel stretched to its 99.5th percentile, as
+    grey. With raw_geojson_path (--refine), the raw nuclei are drawn first, in red: a red
+    outline that stays visible is a raw nucleus refinement changed or removed."""
     import json
 
     import numpy as np
@@ -495,19 +604,59 @@ def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=200
             top = max(grey.max(), 1.0)
         image = Image.fromarray((np.clip(grey / top, 0, 1) * 255).astype(np.uint8)).convert("RGB")
     draw = ImageDraw.Draw(image)
-    with open(geojson_path, encoding="utf-8") as f:
-        features = json.load(f)["features"]
-    for feature in features:
-        geometry = feature["geometry"]
-        polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
-        for polygon in polygons:
-            points = [((px - x0) * scale, (py - y0) * scale) for px, py in polygon[0]]
-            draw.line(points + points[:1], fill=(0, 255, 0), width=1)
+    layers = [(raw_geojson_path, (255, 0, 0))] if raw_geojson_path is not None else []
+    for path, colour in layers + [(geojson_path, (0, 255, 0))]:
+        with open(path, encoding="utf-8") as f:
+            features = json.load(f)["features"]
+        for feature in features:
+            geometry = feature["geometry"]
+            polygons = (geometry["coordinates"] if geometry["type"] == "MultiPolygon"
+                        else [geometry["coordinates"]])
+            for polygon in polygons:
+                points = [((px - x0) * scale, (py - y0) * scale) for px, py in polygon[0]]
+                draw.line(points + points[:1], fill=colour, width=1)
     image.save(png_path)
 
 
+def _clump_area_factor(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value <= 1:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 1, got {text}")
+    return value
+
+
+def _neck_ratio(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 0 <= value <= 1:      # NaN fails both comparisons
+        raise argparse.ArgumentTypeError(f"must be from 0 to 1, got {text}")
+    return value
+
+
+class _Parser(argparse.ArgumentParser):
+    """Refuses the refinement options without --refine, then fills their defaults."""
+
+    def parse_args(self, args=None, namespace=None):
+        parsed = super().parse_args(args, namespace)
+        if not parsed.refine:
+            for option, value in (("--clump-area-factor", parsed.clump_area_factor),
+                                  ("--neck-ratio", parsed.neck_ratio)):
+                if value is not None:
+                    self.error(f"{option} applies only with --refine")
+        if parsed.clump_area_factor is None:
+            parsed.clump_area_factor = DEFAULT_CLUMP_AREA_FACTOR
+        if parsed.neck_ratio is None:
+            parsed.neck_ratio = DEFAULT_NECK_RATIO
+        return parsed
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = _Parser(description=__doc__.split("\n\n")[0])
     parser.add_argument("slide", help="H&E or fluorescence slide file")
     parser.add_argument("--driver", help="SlideIO driver (default: from the file extension)")
     parser.add_argument("--scene", type=int, default=0, help="scene index (default 0)")
@@ -576,12 +725,36 @@ def build_parser():
                         help="drop nuclei smaller than this (default %(default)s um^2)")
     parser.add_argument("--slide-id", default="",
                         help="id written in the exports (default none); not patient-identifying")
+    parser.add_argument("--refine", action="store_true",
+                        help="brightfield only: refine the watershed's nuclei with "
+                             "segment.refine_objects, splitting clumps of touching nuclei")
+    parser.add_argument("--clump-area-factor", type=_clump_area_factor,
+                        help="with --refine: a nucleus at least this many times the median "
+                             f"nucleus area is a clump to split (default {DEFAULT_CLUMP_AREA_FACTOR})")
+    parser.add_argument("--neck-ratio", type=_neck_ratio,
+                        help="with --refine: keep a split only where the clump is at most this "
+                             "fraction as wide at the cut as its narrowest piece, 0 to 1 "
+                             f"(default {DEFAULT_NECK_RATIO}; 1 accepts every split)")
     parser.add_argument("--overlay", action="store_true",
                         help="write nuclei_overlay.png of the --roi region (needs Pillow)")
     return parser
 
 
 # Twin of workspace_pixel_size and slide_own_pixel_um in tissue_detection.py: keep them in step.
+def run_if_needed(ws, name):
+    """Runs the stage unless it is complete and current; returns its StageRunResult, or None
+    when it was up to date."""
+    stage = ws.stage(name)
+    if stage.status is StageStatus.COMPLETE and not stage.stale:
+        print(f"stage {name}: up to date")
+        return None
+    result = ws.run_stage(name, progress=print_progress)
+    print(file=sys.stderr)
+    truncated = f", {result.truncated_objects} cut at the halo" if result.truncated_objects else ""
+    print(f"stage {result.name}: {result.objects_written} objects written{truncated}", flush=True)
+    return result
+
+
 def workspace_pixel_size(scene, pixel_um):
     """pixel_um when it differs from the pixel size the slide itself reports, else None: the
     value to pass to Workspace as pixel_size_um, so its exports use the size used here. The
@@ -609,6 +782,8 @@ def main(argv=None):
             raise SystemExit("--nuclear-channel applies to --mode fluorescence only")
         print("mode: brightfield", flush=True)
     else:
+        if args.refine:
+            raise SystemExit("--refine applies to --mode brightfield only")
         if args.large_areas is not None:
             raise SystemExit("--remove-large-areas and --keep-large-areas apply to "
                              "--mode brightfield only")
@@ -639,11 +814,19 @@ def main(argv=None):
     threshold = resolve_threshold(args, mode, dtype, pixel_um)
     print(f"threshold: {describe_threshold(*threshold)}", flush=True)
     tissue_minimum = tissue_minimum_px(pixel_um, scene.rect[2], scene.rect[3])
+    raw_layer = RAW if args.refine else NUCLEI
+    measurements = "Area,Perimeter,Shape" if args.refine else "Area,Perimeter"
     definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum),
-                   nuclei_stage(roi, pixel_um, args, mode, channel, threshold)]
+                   nuclei_stage(roi, pixel_um, args, mode, channel, threshold, layer=raw_layer,
+                                measurements=measurements)]
     halo = chain_halo_px(pixel_um, args, mode, threshold)
     tile = tile_size_px(halo)
-    print(f"tile: {tile} px (chain halo {halo} px)", flush=True)
+    if args.refine:
+        refine_halo = refine_halo_px(pixel_um, args)
+        tile = min(tile, tile_size_px(refine_halo, REFINE_CONTEXT_PX))
+        print(f"tile: {tile} px (chain halo {halo} px, refinement halo {refine_halo} px)", flush=True)
+    else:
+        print(f"tile: {tile} px (chain halo {halo} px)", flush=True)
     configuration = Configuration(tile_size=(tile, tile), tile_size_from_slide=False)
 
     if os.path.isdir(args.workspace) and os.listdir(args.workspace):
@@ -657,25 +840,37 @@ def main(argv=None):
         if override is None and ws.pixel_size_overridden:
             ws.clear_pixel_size()      # an earlier run's override must not reach these exports
         for definition in definitions:
-            ws.declare_layer(definition.writes_layers[0])
+            name = definition.writes_layers[0]
+            if name == RAW:
+                # Primitive: every refined nucleus records the raw object it came from.
+                ws.declare_primitive_layer(name)
+            else:
+                ws.declare_layer(name)
             # Unchanged parameters keep an earlier run; changed ones replace the stage and
             # mark it, and the stages after it, stale.
             ws.declare_stage(definition)
 
-        for name in (TISSUE, NUCLEI):
-            stage = ws.stage(name)
-            if stage.status is StageStatus.COMPLETE and not stage.stale:
-                print(f"stage {name}: up to date")
-            else:
-                result = ws.run_stage(name, progress=print_progress)
-                print(file=sys.stderr)
-                truncated = (f", {result.truncated_objects} cut at the halo"
-                             if result.truncated_objects else "")
-                print(f"stage {result.name}: {result.objects_written} objects written{truncated}",
-                      flush=True)
-            if name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
+        for definition in definitions:
+            run_if_needed(ws, definition.name)
+            if definition.name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
                 print("no tissue found: the nuclei stage reads no tile outside the tissue regions; "
                       "check --mode and --pixel-size-um", file=sys.stderr, flush=True)
+
+        if args.refine:
+            # The clump bound is a multiple of the raw median, so the refinement stage is
+            # declared only now; an unchanged median keeps an earlier run.
+            ws.declare_layer(NUCLEI)
+            ws.declare_stage(refine_stage(roi, pixel_um, args, median_area(ws, RAW)))
+            result = run_if_needed(ws, NUCLEI)
+            raw = ws.summary(layer=RAW, measurements=[]).count
+            refined = ws.summary(layer=NUCLEI, measurements=[]).count
+            if result is None:
+                print(f"refinement: {raw} raw -> {refined} nuclei (up to date)")
+            else:
+                added = refined - (raw - result.removed_objects)
+                print(f"refinement: {raw} raw -> {refined} nuclei: {result.removed_objects} removed, "
+                      f"{added} added by splits, {result.kept_whole_objects} kept whole, "
+                      f"{result.oversize_objects} oversize")
 
         # No measurement is registered until a nucleus is written, so count first.
         count = ws.summary(layer=NUCLEI, measurements=[]).count
@@ -692,17 +887,24 @@ def main(argv=None):
 
         os.makedirs(args.out, exist_ok=True)
         exports = [ExportSpec.geojson("nuclei.geojson", NUCLEI), ExportSpec.csv("nuclei.csv", NUCLEI)]
+        if args.refine:
+            exports.append(ExportSpec.geojson("nuclei_raw.geojson", RAW))
         ws.export(exports, args.out, slide_id=args.slide_id)
         pipeline = PipelineFile.from_workspace(ws)
+        if not args.refine:
+            pipeline = without_raw_stage(pipeline)
         for spec in exports:
             pipeline = pipeline.add_export(spec)
         with open(os.path.join(args.out, "nuclei_pipeline.json"), "w", encoding="utf-8") as f:
             f.write(pipeline.to_json())
-        print(f"wrote {args.out}/nuclei.geojson, nuclei.csv, nuclei_pipeline.json")
+        raw_file = ", nuclei_raw.geojson" if args.refine else ""
+        print(f"wrote {args.out}/nuclei.geojson, nuclei.csv{raw_file}, nuclei_pipeline.json")
 
     if args.overlay:
+        raw_path = os.path.join(args.out, "nuclei_raw.geojson") if args.refine else None
         save_overlay(scene, roi, os.path.join(args.out, "nuclei.geojson"),
-                     os.path.join(args.out, "nuclei_overlay.png"), channel)
+                     os.path.join(args.out, "nuclei_overlay.png"), channel,
+                     raw_geojson_path=raw_path)
         print(f"wrote {args.out}/nuclei_overlay.png")
 
 

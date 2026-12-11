@@ -389,3 +389,190 @@ def test_says_so_when_no_tissue_is_found(example, blob_slide, tmp_path, capsys):
     captured = capsys.readouterr()
     assert "no tissue found" in captured.err
     assert "0 nuclei" in captured.out
+
+
+# --- --refine (design 2026-12-11-nucleus-refinement-example) ---
+
+def test_refine_defaults(parse):
+    args = parse("--refine")
+    assert args.refine is True
+    assert args.clump_area_factor == 1.8
+    assert args.neck_ratio == 0.85
+    assert parse().refine is False
+
+
+@pytest.mark.parametrize("option, value", [("--clump-area-factor", "2"), ("--neck-ratio", "0.5")])
+def test_refine_options_need_refine(example, blob_slide, tmp_path, capsys, option, value):
+    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"), option, value]
+    with pytest.raises(SystemExit) as exc:
+        example.main(argv)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert option in err and "--refine" in err and "unrecognized" not in err
+    assert not (tmp_path / "ws").exists()
+
+
+@pytest.mark.parametrize("option, value", [
+    ("--clump-area-factor", "1"), ("--clump-area-factor", "0.5"), ("--clump-area-factor", "nan"),
+    ("--clump-area-factor", "inf"), ("--neck-ratio", "-0.1"), ("--neck-ratio", "1.5"), ("--neck-ratio", "nan")])
+def test_refine_option_ranges(parse, capsys, option, value):
+    with pytest.raises(SystemExit) as exc:
+        parse("--refine", f"{option}={value}")
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert option in err and "unrecognized" not in err
+
+
+def test_refine_refused_in_fluorescence(example, blob_slide, tmp_path):
+    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--mode", "fluorescence", "--refine"]
+    with pytest.raises(SystemExit, match="--refine applies to --mode brightfield only"):
+        example.main(argv)
+    assert not (tmp_path / "ws").exists()
+
+
+@pytest.fixture
+def clumped_slide(tmp_path):
+    """A 1200x1200 RGB PNG at 72 dpi (so the script assumes 0.25 um per pixel): a pink tissue
+    square, eight separate purple discs of radius 12 px and four lines of three such discs
+    with centres 10 px apart. The raw watershed (--nucleus-diameter-um 9) leaves each line as
+    one object about 2.1 times a disc's area, so --refine selects it as a clump."""
+    import numpy as np
+    from PIL import Image
+
+    size, radius = 1200, 12
+    image = np.full((size, size, 3), 255.0)
+    image[50:1150, 50:1150] = (240, 190, 215)
+    yy, xx = np.mgrid[0:size, 0:size]
+    inside = np.zeros((size, size), bool)
+    centres = [(150 + 120 * i, 200) for i in range(8)]
+    centres += [(200 + 250 * i + 10 * k, 600) for i in range(4) for k in range(3)]
+    for cx, cy in centres:
+        inside |= np.hypot(xx - cx, yy - cy) <= radius
+    image[inside] = (70, 40, 120)
+    path = tmp_path / "clumped.png"
+    Image.fromarray(image.astype(np.uint8)).save(path, dpi=(72, 72))
+    return path
+
+
+def _refine_argv(slide, tmp_path, *extra, ws="ws", out="out"):
+    return [str(slide), "--workspace", str(tmp_path / ws), "--out", str(tmp_path / out),
+            "--nucleus-diameter-um", "9", "--hematoxylin-threshold", "0.3", *extra]
+
+
+def _features(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["features"]
+
+
+def test_refine_splits_clumps(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1"))
+    printed = capsys.readouterr().out
+    assert "refinement: 12 raw -> 20 nuclei: 0 removed, 8 added by splits, 0 kept whole, 0 oversize" in printed
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 20
+    assert len(_features(tmp_path / "out" / "nuclei_raw.geojson")) == 12
+
+
+def test_refine_neck_test_keeps_clumps_whole(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine"))
+    printed = capsys.readouterr().out
+    assert "refinement: 12 raw -> 12 nuclei: 0 removed, 0 added by splits, 4 kept whole, 0 oversize" in printed
+
+
+def test_refine_rerun_is_up_to_date(example, clumped_slide, tmp_path, capsys):
+    argv = _refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1")
+    example.main(argv)
+    capsys.readouterr()
+    example.main(argv)
+    printed = capsys.readouterr().out
+    for stage in ("tissue", "nuclei_raw", "nuclei"):
+        assert f"stage {stage}: up to date" in printed
+    assert "refinement: 12 raw -> 20 nuclei (up to date)" in printed
+
+
+def test_refine_off_restores_today(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1"))
+    example.main(_refine_argv(clumped_slide, tmp_path))
+    example.main(_refine_argv(clumped_slide, tmp_path, ws="ws_plain", out="out_plain"))
+    def shapes(path):
+        # Ids are the workspace's own (the refined workspace declared nuclei_raw first).
+        return [(f["geometry"], f["properties"]["measurements"]) for f in _features(path)]
+
+    assert shapes(tmp_path / "out" / "nuclei.geojson") == shapes(tmp_path / "out_plain" / "nuclei.geojson")
+    assert len(_features(tmp_path / "out_plain" / "nuclei.geojson")) == 12
+    # The stage the refined run left in the workspace is not in the pipeline file.
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        pipeline = json.load(f)
+    assert [s["stage"] for s in pipeline["stages"]] == ["tissue", "nuclei"]
+    assert "nuclei_raw" not in json.dumps(pipeline)
+
+
+def test_refine_empty_region(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--roi", "100,900,200,200"))
+    assert "refinement: 0 raw -> 0 nuclei" in capsys.readouterr().out
+
+
+def test_refine_pipeline_file(example, clumped_slide, tmp_path, capsys):
+    import numpy as np
+    from slideio_processor import Workspace
+
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine"))
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        stages = json.load(f)["stages"]
+    assert [s["stage"] for s in stages] == ["tissue", "nuclei_raw", "nuclei"]
+    queries = [e["query"] for e in stages[2]["readsLayersAsRaster"] if "query" in e]
+    assert len(queries) == 1
+    with Workspace.open_read_only(tmp_path / "ws") as ws:
+        median = float(np.median([o.measurements["area"] for o in ws.objects(layer="nuclei_raw")]))
+    assert queries[0]["atLeast"] == [{"name": "area", "value": pytest.approx(1.8 * median)}]
+
+
+def test_refine_overlay_shows_splits_and_raw_outlines(example, clumped_slide, tmp_path):
+    import numpy as np
+    import slideio
+    from PIL import Image
+
+    # Three single discs (centres x 150, 270, 390 at y 200) set the median; the first line
+    # of three discs (centres (200, 600), (210, 600), (220, 600)) is the clump.
+    roi = (100, 150, 320, 500)
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1",
+                              "--roi", ",".join(map(str, roi)), "--overlay"))
+    out = tmp_path / "out"
+    pixels = np.asarray(Image.open(out / "nuclei_overlay.png").convert("RGB"))
+    green = np.all(pixels == (0, 255, 0), axis=-1)
+    # The refined pieces' cut lines run across the line's middle rows, where the raw clump
+    # has no outline.
+    assert green[445:456, 102:108].any() and green[445:456, 112:118].any()
+
+    # An outline only the raw layer has is drawn in red: add a square to the raw export.
+    with open(out / "nuclei_raw.geojson", encoding="utf-8") as f:
+        raw = json.load(f)
+    square = [[[260, 560], [290, 560], [290, 590], [260, 590], [260, 560]]]
+    raw["features"].append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": square},
+                            "properties": {}})
+    with open(tmp_path / "raw_plus.geojson", "w", encoding="utf-8") as f:
+        json.dump(raw, f)
+    scene = slideio.open_slide(str(clumped_slide), "GDAL").get_scene(0)
+    example.save_overlay(scene, roi, out / "nuclei.geojson", tmp_path / "check.png",
+                         raw_geojson_path=tmp_path / "raw_plus.geojson")
+    pixels = np.asarray(Image.open(tmp_path / "check.png").convert("RGB"))
+    red = np.all(pixels == (255, 0, 0), axis=-1)
+    assert red[410:441, 160].all()          # the square's left side, x 260
+    assert not red[440:461, 80:140].any()   # raw and refined outlines agree around the clump
+
+
+@pytest.mark.parametrize("argv", [(), ("--nucleus-diameter-um", "9"), ("--max-nucleus-size-um", "30")])
+def test_refine_object_size_covers_the_largest_nucleus(parse, example, argv):
+    # A raw object can be as wide as the raw chain's spacing; a clump that wide is refined,
+    # not passed through as oversize.
+    args = parse("--refine", *argv)
+    q = example.refine_parameters(0.25, args, 263.0)
+    assert q["object_size"] >= example.nuclei_parameters(0.25, args)["spacing"]
+
+
+@pytest.mark.parametrize("min_area", ["5", "10"])
+def test_refine_piece_area_not_below_the_minimum_area(parse, example, min_area):
+    # A piece below the stage's minimumAreaPx would be dropped, not merged back.
+    args = parse("--refine", "--min-area-um2", min_area)
+    q = example.refine_parameters(0.25, args, 263.0)
+    assert q["minimum_piece_area"] >= q["minimum_area"]
