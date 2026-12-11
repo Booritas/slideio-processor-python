@@ -470,17 +470,19 @@ REFINE_CONTEXT_PX = 1280
 def refine_parameters(pixel_um, args, median_area_px):
     """segment.refine_objects's pixel parameters, from the nucleus radius r and the median
     raw nucleus area. The clumps watershed's spacing is 3 r: a marker only has to reach its
-    own nucleus, and the stage's halo grows by 4 times the spacing."""
+    own nucleus, and the stage's halo grows by 4 times the spacing. The largest object
+    refined is at least the raw chain's spacing, the widest raw object, so no clump passes
+    through as oversize; a piece is at least the stage's minimum area, which would drop it."""
     p = nuclei_parameters(pixel_um, args)
     r = p["radius"]
     return {
-        "object_size": min(4096, math.ceil(6 * r)),
+        "object_size": min(4096, max(math.ceil(6 * r), p["spacing"])),
         "distance": math.ceil(r),
         "marker_distance": max(1, round(0.4 * r)),
         "spacing": math.ceil(3 * r),
         "minimum_area": p["minimum_area"],
         "clump_area": args.clump_area_factor * median_area_px,
-        "minimum_piece_area": round(0.3 * median_area_px),
+        "minimum_piece_area": max(p["minimum_area"], round(0.3 * median_area_px)),
     }
 
 
@@ -553,6 +555,17 @@ def refine_stage(roi, pixel_um, args, median_area_px):
         NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=RAW,
         reads_layers_as_raster={"all": (RAW, anchor),
                                 "clumps": (ObjectQuery(layer=RAW, at_least={"area": q["clump_area"]}), anchor)})
+
+
+def without_raw_stage(pipeline):
+    """The pipeline file without the stage and layer RAW, which a --refine run leaves in the
+    workspace (it has no way to drop a stage): a run without --refine reads neither."""
+    import json
+
+    data = json.loads(pipeline.to_json())
+    data["stages"] = [s for s in data["stages"] if s["stage"] != RAW]
+    data["layers"] = [layer for layer in data["layers"] if layer["name"] != RAW]
+    return PipelineFile.from_json(json.dumps(data))
 
 
 def median_area(ws, layer):
@@ -878,6 +891,8 @@ def main(argv=None):
             exports.append(ExportSpec.geojson("nuclei_raw.geojson", RAW))
         ws.export(exports, args.out, slide_id=args.slide_id)
         pipeline = PipelineFile.from_workspace(ws)
+        if not args.refine:
+            pipeline = without_raw_stage(pipeline)
         for spec in exports:
             pipeline = pipeline.add_export(spec)
         with open(os.path.join(args.out, "nuclei_pipeline.json"), "w", encoding="utf-8") as f:

@@ -500,6 +500,11 @@ def test_refine_off_restores_today(example, clumped_slide, tmp_path, capsys):
 
     assert shapes(tmp_path / "out" / "nuclei.geojson") == shapes(tmp_path / "out_plain" / "nuclei.geojson")
     assert len(_features(tmp_path / "out_plain" / "nuclei.geojson")) == 12
+    # The stage the refined run left in the workspace is not in the pipeline file.
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        pipeline = json.load(f)
+    assert [s["stage"] for s in pipeline["stages"]] == ["tissue", "nuclei"]
+    assert "nuclei_raw" not in json.dumps(pipeline)
 
 
 def test_refine_empty_region(example, clumped_slide, tmp_path, capsys):
@@ -554,3 +559,20 @@ def test_refine_overlay_shows_splits_and_raw_outlines(example, clumped_slide, tm
     red = np.all(pixels == (255, 0, 0), axis=-1)
     assert red[410:441, 160].all()          # the square's left side, x 260
     assert not red[440:461, 80:140].any()   # raw and refined outlines agree around the clump
+
+
+@pytest.mark.parametrize("argv", [(), ("--nucleus-diameter-um", "9"), ("--max-nucleus-size-um", "30")])
+def test_refine_object_size_covers_the_largest_nucleus(parse, example, argv):
+    # A raw object can be as wide as the raw chain's spacing; a clump that wide is refined,
+    # not passed through as oversize.
+    args = parse("--refine", *argv)
+    q = example.refine_parameters(0.25, args, 263.0)
+    assert q["object_size"] >= example.nuclei_parameters(0.25, args)["spacing"]
+
+
+@pytest.mark.parametrize("min_area", ["5", "10"])
+def test_refine_piece_area_not_below_the_minimum_area(parse, example, min_area):
+    # A piece below the stage's minimumAreaPx would be dropped, not merged back.
+    args = parse("--refine", "--min-area-um2", min_area)
+    q = example.refine_parameters(0.25, args, 263.0)
+    assert q["minimum_piece_area"] >= q["minimum_area"]

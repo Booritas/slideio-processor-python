@@ -340,7 +340,7 @@ python examples/nucleus_segmentation.py slide.svs --workspace ws --out out --ref
 - In a clump, the blurred hematoxylin is weighted by the distance to the clump's edge
   (`pixel.distance_weight`, up to one nucleus radius) and flooded again from one marker per
   peak (`segment.watershed`, markers at least 0.4 radius apart). Pieces smaller than 0.3 of
-  the median area are merged back.
+  the median area, or than `--min-area-um2`, are merged back.
 - The split is kept only where the clump is narrow at the cut: the cut is at most
   `--neck-ratio` (default 0.85) times as wide as the narrower piece. Otherwise the clump is
   kept whole. `--neck-ratio 1` accepts every split.
@@ -351,16 +351,18 @@ The console reports the counts. On a 1000 × 1000 px H&E crop (MoNuSeg, 0.25 µm
 
 ```
 stage nuclei_raw: 523 objects written
-stage nuclei: 558 objects written
-refinement: 523 raw -> 558 nuclei: 0 removed, 35 added by splits, 26 kept whole, 3 oversize
+stage nuclei: 562 objects written
+refinement: 523 raw -> 562 nuclei: 0 removed, 39 added by splits, 29 kept whole, 0 oversize
 ```
 
-With `--neck-ratio 1` the same crop gives `69 added by splits, 2 kept whole`. The neck test
+With `--neck-ratio 1` the same crop gives `81 added by splits, 3 kept whole`. The neck test
 decides how many clumps are cut; a higher value also cuts a single elongated nucleus, so
 check an overlay before raising it.
 
 `added by splits` is `refined - (raw - removed)`. `kept whole` counts clumps the neck test
-refused. `oversize` counts clumps wider than six nucleus radii; they are kept unrefined.
+refused. `oversize` counts raw nuclei wider or taller than the largest object the stage refines
+(six nucleus radii, and at least `--max-nucleus-size-um`); they pass through unrefined. In
+brightfield with the default `--remove-large-areas` no raw nucleus is that large, so it stays 0.
 
 Check the effect with `--overlay`: the raw nuclei are drawn first in red, the refined ones
 over them in green. Where the two agree only green shows; a red outline left visible marks a
@@ -369,13 +371,14 @@ raw nucleus that refinement changed, and green lines across a former clump are i
 Notes:
 
 - The clump bound is a number in the stage, from this slide's median. A re-run with the same
-  raw nuclei keeps the refinement (`refinement: 523 raw -> 558 nuclei (up to date)`); a
+  raw nuclei keeps the refinement (`refinement: 523 raw -> 562 nuclei (up to date)`); a
   change that alters the raw nuclei changes the median and runs it again.
 - The refinement stage holds a whole clump and its surroundings in memory, so with
   `--refine` the tile may be smaller than without (the script prints both halos).
 - Without `--refine`, `--clump-area-factor` and `--neck-ratio` are refused, and the output is
   the same as before. Running without `--refine` in a workspace refined earlier replaces the
-  stages again.
+  stages again; the `nuclei_raw` stage stays in the workspace but is left out of
+  `nuclei_pipeline.json`, and an earlier `nuclei_raw.geojson` in `--out` is not removed.
 - The refinement selects clumps by area only. A selection by stain intensity (to remove
   pale non-nuclei) would need the hematoxylin mean per raw nucleus, which the watershed
   does not record: its own input is the distance transform.
