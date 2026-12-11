@@ -182,11 +182,16 @@ struct StageRunRow {
     int64_t objectsWritten = 0;
     int64_t edgesAsserted = 0;
     int64_t truncatedObjects = 0;
+    int64_t droppedPixels = 0;
+    int64_t removedObjects = 0;
+    int64_t keptWholeObjects = 0;
+    int64_t oversizeObjects = 0;
 };
 
 // Runs a stage with the GIL released for the whole library run (the name lookup and the
 // runner's construction included: both read the workspace). Returns (name, rerun,
-// objects_written, edges_asserted, truncated_objects).
+// objects_written, edges_asserted, truncated_objects, dropped_pixels, removed_objects,
+// kept_whole_objects, oversize_objects).
 py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::object& progress,
                    sp::CancellationSource& source) {
     std::unique_ptr<PythonProgress> observer;
@@ -207,6 +212,10 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
             row.objectsWritten = runner.objectsWritten();
             row.edgesAsserted = runner.edgesAsserted();
             row.truncatedObjects = runner.truncatedObjects();
+            row.droppedPixels = runner.droppedPixels();
+            row.removedObjects = runner.removedObjects();
+            row.keptWholeObjects = runner.keptWholeObjects();
+            row.oversizeObjects = runner.oversizeObjects();
         } catch (...) {
             failure = std::current_exception();
         }
@@ -217,7 +226,8 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
         if (kept) raiseKept(kept, failure);
     }
     if (failure) std::rethrow_exception(failure);
-    return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects);
+    return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects,
+                          row.droppedPixels, row.removedObjects, row.keptWholeObjects, row.oversizeObjects);
 }
 
 } // namespace
