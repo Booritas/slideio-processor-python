@@ -13,7 +13,7 @@ from . import _geometry
 from ._loader import load_native
 from .errors import InvalidArgumentError
 from .objects import ObjectQuery
-from .operation import Operation
+from .operation import Operation, _python_operation_names
 from .pipeline_file import _text
 
 _native = load_native()
@@ -90,6 +90,98 @@ def _parameter(key, value):
                     f"got {value!r}")
 
 
+def _is_action_list(value):
+    return isinstance(value, (list, tuple)) and any(isinstance(item, RefineAction) for item in value)
+
+
+def _actions_text(key, value):
+    for index, item in enumerate(value):
+        if not isinstance(item, RefineAction):
+            raise TypeError(f"PipelineSpec: parameter {key!r} mixes RefineAction with {item!r} at index {index}")
+    return json.dumps([item.to_dict() for item in value])
+
+
+@dataclasses.dataclass(frozen=True)
+class RefineAction:
+    """One action of segment.refine_objects: what is done to an object the selection binding
+    `select` (a reads_layers_as_raster entry of the stage) names. operations is a chain of
+    catalog operations, as (name, parameters) pairs, run on the object's own pixels and
+    ending in a segmenter; what it segments replaces the object. No operations removes the
+    object. Pieces smaller than minimum_piece_area_px (analysis-level pixels) are absorbed
+    into a neighbour; with two or more pieces the object is kept whole unless it is at most
+    maximum_neck_ratio as wide at the cut as its narrowest piece (1 accepts every split).
+
+    Python operations cannot be part of a chain: the library runs it inside its own block
+    evaluation, on worker threads. Pass a list of actions to PipelineSpec.add as actions=.
+    """
+
+    select: str
+    operations: Tuple[Tuple[str, Mapping], ...] = ()
+    minimum_piece_area_px: int = 0
+    maximum_neck_ratio: float = 1.0
+
+    def __post_init__(self):
+        put = object.__setattr__
+        if not isinstance(self.select, str):
+            raise TypeError(f"RefineAction: select must be a str, got {self.select!r}")
+        if not self.select:
+            raise InvalidArgumentError("RefineAction: select is empty")
+        if not isinstance(self.operations, (list, tuple)):
+            raise TypeError(f"RefineAction: operations must be a list of (name, parameters), got {self.operations!r}")
+        put(self, "operations", tuple(_action_operation(index, entry) for index, entry in enumerate(self.operations)))
+        area = self.minimum_piece_area_px
+        if isinstance(area, bool) or not isinstance(area, numbers.Integral):
+            raise TypeError(f"RefineAction: minimum_piece_area_px must be an int, got {area!r}")
+        if not 0 <= int(area) <= _INT64_MAX:
+            raise InvalidArgumentError(
+                f"RefineAction: minimum_piece_area_px must be from 0 to {_INT64_MAX}, got {area!r}")
+        put(self, "minimum_piece_area_px", int(area))
+        ratio = self.maximum_neck_ratio
+        if isinstance(ratio, bool) or not isinstance(ratio, numbers.Real):
+            raise TypeError(f"RefineAction: maximum_neck_ratio must be a number, got {ratio!r}")
+        if not (math.isfinite(ratio) and 0.0 <= float(ratio) <= 1.0):
+            raise InvalidArgumentError(f"RefineAction: maximum_neck_ratio must be from 0 to 1, got {ratio!r}")
+        put(self, "maximum_neck_ratio", float(ratio))
+
+    def __hash__(self):
+        operations = json.dumps([[name, dict(parameters)] for name, parameters in self.operations], sort_keys=True)
+        return hash((self.select, operations, self.minimum_piece_area_px, self.maximum_neck_ratio))
+
+    def to_dict(self) -> dict:
+        """The action in segment.refine_objects' JSON spelling."""
+        return {"select": self.select,
+                "operations": [{"name": name, "parameters": dict(parameters)} for name, parameters in self.operations],
+                "minimumPieceAreaPx": self.minimum_piece_area_px,
+                "maximumNeckRatio": self.maximum_neck_ratio}
+
+
+def _action_operation(index, entry):
+    """One (name, parameters) entry of a RefineAction's chain, checked and converted."""
+    where = f"RefineAction: operations[{index}]"
+    if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+        raise TypeError(f"{where} must be a (name, parameters) pair, got {entry!r}")
+    name, parameters = entry
+    if isinstance(name, type) and issubclass(name, Operation):
+        raise TypeError(f"{where}: {name.__name__} is a Python operation; a chain takes catalog operations only")
+    if not isinstance(name, str):
+        raise TypeError(f"{where}: the name must be a str, got {name!r}")
+    if not name:
+        raise InvalidArgumentError(f"{where}: the name is empty")
+    if name in _python_operation_names:
+        raise InvalidArgumentError(f"{where}: {name!r} is a Python operation; a chain takes catalog operations only")
+    if not isinstance(parameters, Mapping):
+        raise TypeError(f"{where}: the parameters must be a mapping, got {parameters!r}")
+    converted = {}
+    for key, value in parameters.items():
+        try:
+            _spec_text(key, "a parameter name")
+            converted[key] = _parameter(key, value)
+        except (TypeError, InvalidArgumentError) as error:
+            text = str(error).removeprefix("PipelineSpec: ")
+            raise type(error)(f"{where}: {text}") from None
+    return name, types.MappingProxyType(converted)
+
+
 class PipelineSpec:
     """What a stage computes: the channels, the analysis level, an optional rectangle or
     polygon (level-0 pixels) and an ordered list of operations with their parameters.
@@ -124,8 +216,9 @@ class PipelineSpec:
         """Appends an operation: a catalog name with its parameters, or an Operation
         subclass, whose stage_parameters(**parameters) (its defaults, the values given and
         "version") become the parameters. Parameter values are bool, int, float, str or a
-        list or tuple of numbers. Nothing is resolved here; an unknown name fails when the
-        stage runs."""
+        list or tuple of numbers; a non-empty list of RefineAction (segment.refine_objects'
+        actions) is stored as its JSON text. Nothing is resolved here; an unknown name fails
+        when the stage runs."""
         if isinstance(operation, type) and issubclass(operation, Operation):
             name = _spec_text(getattr(operation, "name", None), "the operation's name")
             parameters = operation.stage_parameters(**parameters)
@@ -138,7 +231,7 @@ class PipelineSpec:
         converted = {}
         for key, value in parameters.items():
             _spec_text(key, "a parameter name")
-            converted[key] = _parameter(key, value)
+            converted[key] = _actions_text(key, value) if _is_action_list(value) else _parameter(key, value)
         self._data["operations"].append({"name": name, "parameters": converted})
         return self
 

@@ -326,3 +326,85 @@ def test_same_query_redeclared_is_same_declaration(blob_slide, tmp_path):
         assert changed.stale is True
         assert json.loads(changed.record)["readsLayersAsRaster"][0]["query"]["atLeast"] == [
             {"name": "area", "value": 11.0}]
+
+
+# --- RefineAction (design 2026-12-11 §4.3) ---
+
+from slideio_processor import RefineAction  # noqa: E402
+
+
+def test_refine_action_spelling():
+    a = RefineAction("clumps", operations=[("pixel.distance_weight", {"maximumDistancePx": 40}),
+                                           ("segment.watershed", {"minimumMarkerDistancePx": 4})],
+                     minimum_piece_area_px=30, maximum_neck_ratio=0.85)
+    assert a.to_dict() == {"select": "clumps",
+                           "operations": [{"name": "pixel.distance_weight", "parameters": {"maximumDistancePx": 40}},
+                                          {"name": "segment.watershed", "parameters": {"minimumMarkerDistancePx": 4}}],
+                           "minimumPieceAreaPx": 30, "maximumNeckRatio": 0.85}
+
+
+def test_removal_action_has_no_operations():
+    assert RefineAction("junk").to_dict() == {"select": "junk", "operations": [],
+                                              "minimumPieceAreaPx": 0, "maximumNeckRatio": 1.0}
+
+
+def test_refine_action_is_frozen_and_hashable():
+    a = RefineAction("a", operations=[("pixel.distance_weight", {"maximumDistancePx": 4})])
+    assert a == RefineAction("a", operations=(("pixel.distance_weight", {"maximumDistancePx": 4}),))
+    with pytest.raises(Exception):
+        a.select = "b"
+
+
+def test_add_spells_actions():
+    spec = PipelineSpec().add("segment.refine_objects", auxiliaryName="all",
+                              actions=[RefineAction("junk"), RefineAction("clumps")])
+    params = spec.operations[0][1]
+    assert json.loads(params["actions"]) == [RefineAction("junk").to_dict(), RefineAction("clumps").to_dict()]
+    assert PipelineSpec.from_json(spec.to_json()) == spec
+
+
+def test_add_refuses_a_mixed_action_list():
+    with pytest.raises(TypeError, match=r"'actions'.*1"):
+        PipelineSpec().add("segment.refine_objects", actions=[RefineAction("a"), 3])
+
+
+def test_add_keeps_an_empty_list():
+    assert PipelineSpec().add("x", actions=[]).operations[0][1]["actions"] == []
+
+
+def test_add_keeps_an_action_string():
+    text = '[{"select": "a"}]'
+    assert PipelineSpec().add("x", actions=text).operations[0][1]["actions"] == text
+
+
+@pytest.mark.parametrize("kwargs, error", [
+    (dict(select=""), InvalidArgumentError),
+    (dict(select=3), TypeError),
+    (dict(select="a", operations=[("", {})]), InvalidArgumentError),
+    (dict(select="a", operations=["pixel.threshold_fixed"]), TypeError),
+    (dict(select="a", operations=[("x", {"k": object()})]), TypeError),
+    (dict(select="a", minimum_piece_area_px=-1), InvalidArgumentError),
+    (dict(select="a", minimum_piece_area_px=True), TypeError),
+    (dict(select="a", minimum_piece_area_px=2.5), TypeError),
+    (dict(select="a", maximum_neck_ratio=1.5), InvalidArgumentError),
+    (dict(select="a", maximum_neck_ratio=-0.1), InvalidArgumentError),
+    (dict(select="a", maximum_neck_ratio=float("nan")), InvalidArgumentError),
+    (dict(select="a", maximum_neck_ratio=False), TypeError)])
+def test_refine_action_refusals(kwargs, error):
+    with pytest.raises(error, match="^RefineAction: "):
+        RefineAction(**kwargs)
+
+
+def test_refine_action_refuses_python_operations():
+    class Halve(Operation):
+        name = "test.refine_action_python_op"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return tile / 2
+
+    with pytest.raises(TypeError, match="^RefineAction: "):
+        RefineAction("a", operations=[(Halve, {})])
+    with pytest.raises(InvalidArgumentError, match="test.refine_action_python_op.*catalog operations"):
+        RefineAction("a", operations=[("test.refine_action_python_op", {})])

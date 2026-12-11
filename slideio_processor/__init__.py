@@ -32,6 +32,7 @@ from .run import Cancellation, ExportResult, SlideRun, SlideRunResult, StageResu
 from .stages import (  # noqa: E402
     LayerRasterContent,
     PipelineSpec,
+    RefineAction,
     RunBlocker,
     StageDefinition,
     StageInfo,
@@ -58,6 +59,6 @@ __all__ = [
     "Operation", "Output", "TileContext", "registered_operations",
     "Configuration", "LogLevel", "configure_logging",
     "Workspace", "Layer", "LayerKind", "Raster", "StageRunResult",
-    "PipelineSpec", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",
+    "PipelineSpec", "RefineAction", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",
     "ObjectQuery", "SpatialPredicate", "ObjectRecord", "ObjectBatch", "MeasurementSummary", "ResultSummary",
 ]
