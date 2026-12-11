@@ -146,6 +146,12 @@ TYPE_RANGE = {"uint8": 255.0, "uint16": 65535.0}
 DEFAULT_OFFSET = 0.02       # of the channel type's range
 TISSUE = "tissue"
 NUCLEI = "nuclei"
+# With --refine: the watershed's nuclei, before refinement (a primitive layer, so that every
+# refined nucleus records the raw object it came from).
+RAW = "nuclei_raw"
+# --refine's defaults, from the library's refinement spike (an H&E lymphoid aggregate).
+DEFAULT_CLUMP_AREA_FACTOR = 1.8
+DEFAULT_NECK_RATIO = 0.85
 ASSUMED_PIXEL_UM = 0.25
 
 
@@ -506,8 +512,45 @@ def save_overlay(scene, roi, geojson_path, png_path, channel=None, max_width=200
     image.save(png_path)
 
 
+def _clump_area_factor(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value <= 1:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 1, got {text}")
+    return value
+
+
+def _neck_ratio(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 0 <= value <= 1:      # NaN fails both comparisons
+        raise argparse.ArgumentTypeError(f"must be from 0 to 1, got {text}")
+    return value
+
+
+class _Parser(argparse.ArgumentParser):
+    """Refuses the refinement options without --refine, then fills their defaults."""
+
+    def parse_args(self, args=None, namespace=None):
+        parsed = super().parse_args(args, namespace)
+        if not parsed.refine:
+            for option, value in (("--clump-area-factor", parsed.clump_area_factor),
+                                  ("--neck-ratio", parsed.neck_ratio)):
+                if value is not None:
+                    self.error(f"{option} applies only with --refine")
+        if parsed.clump_area_factor is None:
+            parsed.clump_area_factor = DEFAULT_CLUMP_AREA_FACTOR
+        if parsed.neck_ratio is None:
+            parsed.neck_ratio = DEFAULT_NECK_RATIO
+        return parsed
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = _Parser(description=__doc__.split("\n\n")[0])
     parser.add_argument("slide", help="H&E or fluorescence slide file")
     parser.add_argument("--driver", help="SlideIO driver (default: from the file extension)")
     parser.add_argument("--scene", type=int, default=0, help="scene index (default 0)")
@@ -576,6 +619,16 @@ def build_parser():
                         help="drop nuclei smaller than this (default %(default)s um^2)")
     parser.add_argument("--slide-id", default="",
                         help="id written in the exports (default none); not patient-identifying")
+    parser.add_argument("--refine", action="store_true",
+                        help="brightfield only: refine the watershed's nuclei with "
+                             "segment.refine_objects, splitting clumps of touching nuclei")
+    parser.add_argument("--clump-area-factor", type=_clump_area_factor,
+                        help="with --refine: a nucleus at least this many times the median "
+                             f"nucleus area is a clump to split (default {DEFAULT_CLUMP_AREA_FACTOR})")
+    parser.add_argument("--neck-ratio", type=_neck_ratio,
+                        help="with --refine: keep a split only where the clump is at most this "
+                             "fraction as wide at the cut as its narrowest piece, 0 to 1 "
+                             f"(default {DEFAULT_NECK_RATIO}; 1 accepts every split)")
     parser.add_argument("--overlay", action="store_true",
                         help="write nuclei_overlay.png of the --roi region (needs Pillow)")
     return parser
@@ -609,6 +662,8 @@ def main(argv=None):
             raise SystemExit("--nuclear-channel applies to --mode fluorescence only")
         print("mode: brightfield", flush=True)
     else:
+        if args.refine:
+            raise SystemExit("--refine applies to --mode brightfield only")
         if args.large_areas is not None:
             raise SystemExit("--remove-large-areas and --keep-large-areas apply to "
                              "--mode brightfield only")

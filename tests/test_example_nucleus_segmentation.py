@@ -389,3 +389,43 @@ def test_says_so_when_no_tissue_is_found(example, blob_slide, tmp_path, capsys):
     captured = capsys.readouterr()
     assert "no tissue found" in captured.err
     assert "0 nuclei" in captured.out
+
+
+# --- --refine (design 2026-12-11-nucleus-refinement-example) ---
+
+def test_refine_defaults(parse):
+    args = parse("--refine")
+    assert args.refine is True
+    assert args.clump_area_factor == 1.8
+    assert args.neck_ratio == 0.85
+    assert parse().refine is False
+
+
+@pytest.mark.parametrize("option, value", [("--clump-area-factor", "2"), ("--neck-ratio", "0.5")])
+def test_refine_options_need_refine(example, blob_slide, tmp_path, capsys, option, value):
+    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"), option, value]
+    with pytest.raises(SystemExit) as exc:
+        example.main(argv)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert option in err and "--refine" in err and "unrecognized" not in err
+    assert not (tmp_path / "ws").exists()
+
+
+@pytest.mark.parametrize("option, value", [
+    ("--clump-area-factor", "1"), ("--clump-area-factor", "0.5"), ("--clump-area-factor", "nan"),
+    ("--clump-area-factor", "inf"), ("--neck-ratio", "-0.1"), ("--neck-ratio", "1.5"), ("--neck-ratio", "nan")])
+def test_refine_option_ranges(parse, capsys, option, value):
+    with pytest.raises(SystemExit) as exc:
+        parse("--refine", f"{option}={value}")
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert option in err and "unrecognized" not in err
+
+
+def test_refine_refused_in_fluorescence(example, blob_slide, tmp_path):
+    argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--mode", "fluorescence", "--refine"]
+    with pytest.raises(SystemExit, match="--refine applies to --mode brightfield only"):
+        example.main(argv)
+    assert not (tmp_path / "ws").exists()
