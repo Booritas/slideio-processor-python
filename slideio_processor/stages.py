@@ -155,6 +155,27 @@ class RefineAction:
                 "maximumNeckRatio": self.maximum_neck_ratio}
 
 
+def _refuse_python_operations_in(text):
+    """Refuses a Python operation named in segment.refine_objects' actions given as JSON text,
+    as RefineAction does. Text that is not the expected JSON is left to the library."""
+    try:
+        actions = json.loads(text)
+    except ValueError:
+        return
+    if not isinstance(actions, list):
+        return
+    for index, action in enumerate(actions):
+        operations = action.get("operations") if isinstance(action, dict) else None
+        if not isinstance(operations, list):
+            continue
+        for position, operation in enumerate(operations):
+            name = operation.get("name") if isinstance(operation, dict) else None
+            if isinstance(name, str) and name in _python_operation_names:
+                raise InvalidArgumentError(
+                    f"PipelineSpec: actions[{index}].operations[{position}]: {name!r} is a Python operation; "
+                    f"a chain takes catalog operations only")
+
+
 def _action_operation(index, entry):
     """One (name, parameters) entry of a RefineAction's chain, checked and converted."""
     where = f"RefineAction: operations[{index}]"
@@ -232,6 +253,8 @@ class PipelineSpec:
         for key, value in parameters.items():
             _spec_text(key, "a parameter name")
             converted[key] = _actions_text(key, value) if _is_action_list(value) else _parameter(key, value)
+            if name == "segment.refine_objects" and key == "actions" and isinstance(value, str):
+                _refuse_python_operations_in(value)
         self._data["operations"].append({"name": name, "parameters": converted})
         return self
 

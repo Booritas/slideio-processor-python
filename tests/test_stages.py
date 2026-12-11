@@ -408,3 +408,22 @@ def test_refine_action_refuses_python_operations():
         RefineAction("a", operations=[(Halve, {})])
     with pytest.raises(InvalidArgumentError, match="test.refine_action_python_op.*catalog operations"):
         RefineAction("a", operations=[("test.refine_action_python_op", {})])
+
+
+def test_add_refuses_python_operations_in_an_action_string():
+    class Third(Operation):
+        name = "test.refine_action_string_python_op"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return tile / 3
+
+    text = json.dumps([{"select": "a", "operations": [{"name": "test.refine_action_string_python_op",
+                                                       "parameters": {}}]}])
+    with pytest.raises(InvalidArgumentError, match="test.refine_action_string_python_op.*catalog operations"):
+        PipelineSpec().add("segment.refine_objects", actions=text)
+    # Catalog operations in a string, and malformed text (the library's to judge), pass.
+    ok = json.dumps([{"select": "a", "operations": [{"name": "pixel.distance_weight", "parameters": {}}]}])
+    assert PipelineSpec().add("segment.refine_objects", actions=ok).operations[0][1]["actions"] == ok
+    assert PipelineSpec().add("segment.refine_objects", actions="not json").operations[0][1]["actions"] == "not json"

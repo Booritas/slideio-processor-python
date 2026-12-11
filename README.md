@@ -296,6 +296,12 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
   (larger than `maximumObjectSizePx`; `oversizeObjects` keeps, drops or fails on them) and
   `dropped_pixels` (`segment.watershed` with `unreachedForeground="Drop"`).
 - **Pipeline files.** A query is stored with the stage, so `PipelineFile.from_workspace` and
-  `SlideRun` select the same objects on another run. A `label` filter only resolves once
-  some stage of the new workspace has added the label, and `intersecting` and `within` are
-  pixel coordinates of the slide the file was made on.
+  `SlideRun` select the same objects on another run. `SlideRun` declares every stage of the
+  file before it runs any, so a `label` filter resolves only against a workspace whose
+  vocabulary already holds the label (on a fresh workspace it refuses the run, even when an
+  earlier stage of the file adds the label), and a `stage` filter must name a stage that comes
+  earlier in the file. `intersecting` and `within` are pixel coordinates of the slide the file was made
+  on.
+- **Python operations.** `RefineAction` and `PipelineSpec.add` refuse a Python operation in an
+  action's chain when it is registered in the process at that time; a pipeline file loaded
+  elsewhere is not checked, so keep chains to catalog operations.
