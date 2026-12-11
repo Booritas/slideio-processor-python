@@ -247,3 +247,240 @@ def test_histogram_threshold_operations_run(blob_slide, tmp_path, name, paramete
         ws.declare_stage(StageDefinition("nuclei", spec, writes_layers=("nuclei",)))
         ws.run_stage("nuclei")
         assert ws.count(layer="nuclei") == 9
+
+
+# --- reads_layers_as_raster through an ObjectQuery (design 2026-12-11 §4.1) ---
+
+from slideio_processor import ObjectQuery  # noqa: E402
+
+_ANCHOR = LayerRasterContent.OBJECT_ANCHOR
+
+
+def test_query_entry_is_kept():
+    q = ObjectQuery(layer="raw", at_least={"area": 50.0})
+    d = StageDefinition("s", nuclei_spec(), writes_layers=("out",),
+                        reads_layers_as_raster={"sel": (q, _ANCHOR)})
+    assert d.reads_layers_as_raster["sel"] == (q, _ANCHOR)
+
+
+@pytest.mark.parametrize("query", [ObjectQuery(at_least={"area": 1.0}),
+                                   ObjectQuery(layer="raw", limit=5),
+                                   ObjectQuery(layer="raw", include_in_flight=True),
+                                   ObjectQuery(layer="raw", at_least={"area": float("inf")}),
+                                   ObjectQuery(layer="raw", at_most={"area": float("-inf")})])
+def test_query_entry_refused(query):
+    with pytest.raises(InvalidArgumentError, match="'sel'"):
+        StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (query, _ANCHOR)})
+
+
+def test_query_entry_with_a_non_finite_bound_names_it():
+    q = ObjectQuery(layer="raw", at_least={"area": float("inf")})
+    with pytest.raises(InvalidArgumentError, match=r"'sel'.*at_least\['area'\].*inf"):
+        StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (q, _ANCHOR)})
+
+
+def test_query_entry_of_wrong_type_refused():
+    with pytest.raises(TypeError, match="'sel'"):
+        StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (3.5, _ANCHOR)})
+
+
+def _query_workspace(ws):
+    _declare_nuclei(ws)
+    ws.run_stage("nuclei")
+    ws.declare_layer("out")
+
+
+def _selecting(query, name="sel"):
+    return StageDefinition(name, nuclei_spec(), writes_layers=("out",), restrict_to_layer="nuclei",
+                           reads_layers_as_raster={"sel": (query, _ANCHOR)})
+
+
+def test_declared_query_is_in_the_record(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        info = ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 10.0})))
+        entry = json.loads(info.record)["readsLayersAsRaster"][0]
+        assert entry["query"]["atLeast"] == [{"name": "area", "value": 10.0}]
+        plain = ws.declare_stage(StageDefinition(
+            "plain", nuclei_spec(), writes_layers=("out",),
+            reads_layers_as_raster={"sel": ("nuclei", _ANCHOR)}))
+        assert "query" not in json.loads(plain.record)["readsLayersAsRaster"][0]
+
+
+def test_query_with_unknown_stage_refused(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        with pytest.raises(InvalidArgumentError, match="'later'"):
+            ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", stage="later")))
+
+
+def test_query_with_unrecorded_measurement_is_accepted(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"nothing.yet": 1.0})))
+        ws.run_stage("sel")
+
+
+def test_same_query_redeclared_is_same_declaration(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        _query_workspace(ws)
+        ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 10.0})))
+        ws.run_stage("sel")
+        # The same query is the same declaration: the completed stage stays current.
+        again = ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 10.0})))
+        assert again.status is StageStatus.COMPLETE and again.stale is False
+        # A changed bound is a changed declaration: the library replaces it and marks it stale.
+        changed = ws.declare_stage(_selecting(ObjectQuery(layer="nuclei", at_least={"area": 11.0})))
+        assert changed.stale is True
+        assert json.loads(changed.record)["readsLayersAsRaster"][0]["query"]["atLeast"] == [
+            {"name": "area", "value": 11.0}]
+
+
+# --- RefineAction (design 2026-12-11 §4.3) ---
+
+from slideio_processor import RefineAction  # noqa: E402
+
+
+def test_refine_action_spelling():
+    a = RefineAction("clumps", operations=[("pixel.distance_weight", {"maximumDistancePx": 40}),
+                                           ("segment.watershed", {"minimumMarkerDistancePx": 4})],
+                     minimum_piece_area_px=30, maximum_neck_ratio=0.85)
+    assert a.to_dict() == {"select": "clumps",
+                           "operations": [{"name": "pixel.distance_weight", "parameters": {"maximumDistancePx": 40}},
+                                          {"name": "segment.watershed", "parameters": {"minimumMarkerDistancePx": 4}}],
+                           "minimumPieceAreaPx": 30, "maximumNeckRatio": 0.85}
+
+
+def test_removal_action_has_no_operations():
+    assert RefineAction("junk").to_dict() == {"select": "junk", "operations": [],
+                                              "minimumPieceAreaPx": 0, "maximumNeckRatio": 1.0}
+
+
+def test_refine_action_is_frozen_and_hashable():
+    a = RefineAction("a", operations=[("pixel.distance_weight", {"maximumDistancePx": 4})])
+    b = RefineAction("a", operations=(("pixel.distance_weight", {"maximumDistancePx": 4}),))
+    assert a == b and hash(a) == hash(b)
+    assert a != "a"
+    with pytest.raises(Exception):
+        a.select = "b"
+
+
+def test_refine_action_equality_follows_the_spelling():
+    """The library reads an int, a float and a bool parameter differently, so actions that
+    spell them differently are different, and equal actions hash equally."""
+    one = RefineAction("a", operations=[("x", {"k": 1})])
+    one_point_zero = RefineAction("a", operations=[("x", {"k": 1.0})])
+    true = RefineAction("a", operations=[("x", {"k": True})])
+    assert one != one_point_zero and one != true and one_point_zero != true
+    assert len({one, one_point_zero, true}) == 3
+    assert one == RefineAction("a", operations=[("x", {"k": 1})])
+
+
+def test_add_spells_actions():
+    spec = PipelineSpec().add("segment.refine_objects", auxiliaryName="all",
+                              actions=[RefineAction("junk"), RefineAction("clumps")])
+    params = spec.operations[0][1]
+    assert json.loads(params["actions"]) == [RefineAction("junk").to_dict(), RefineAction("clumps").to_dict()]
+    assert PipelineSpec.from_json(spec.to_json()) == spec
+
+
+def test_add_refuses_a_mixed_action_list():
+    with pytest.raises(TypeError, match=r"'actions'.*1"):
+        PipelineSpec().add("segment.refine_objects", actions=[RefineAction("a"), 3])
+
+
+def test_add_keeps_an_empty_list():
+    assert PipelineSpec().add("x", actions=[]).operations[0][1]["actions"] == []
+
+
+def test_add_spells_an_empty_action_list_as_text():
+    """segment.refine_objects takes actions as JSON text; [] would fail when the stage runs."""
+    for empty in ([], ()):
+        spec = PipelineSpec().add("segment.refine_objects", actions=empty)
+        assert spec.operations[0][1]["actions"] == "[]"
+        assert PipelineSpec.from_json(spec.to_json()) == spec
+
+
+def test_add_keeps_an_action_string():
+    text = '[{"select": "a"}]'
+    assert PipelineSpec().add("x", actions=text).operations[0][1]["actions"] == text
+
+
+@pytest.mark.parametrize("kwargs, error", [
+    (dict(select=""), InvalidArgumentError),
+    (dict(select=3), TypeError),
+    (dict(select="a\0b"), InvalidArgumentError),
+    (dict(select="\ud800"), InvalidArgumentError),
+    (dict(select="a", operations=[("x\0", {})]), InvalidArgumentError),
+    (dict(select="a", operations=[("\udc00", {})]), InvalidArgumentError),
+    (dict(select="a", operations=[("", {})]), InvalidArgumentError),
+    (dict(select="a", operations=["pixel.threshold_fixed"]), TypeError),
+    (dict(select="a", operations=[("x", {"k": object()})]), TypeError),
+    (dict(select="a", minimum_piece_area_px=-1), InvalidArgumentError),
+    (dict(select="a", minimum_piece_area_px=True), TypeError),
+    (dict(select="a", minimum_piece_area_px=2.5), TypeError),
+    (dict(select="a", maximum_neck_ratio=1.5), InvalidArgumentError),
+    (dict(select="a", maximum_neck_ratio=-0.1), InvalidArgumentError),
+    (dict(select="a", maximum_neck_ratio=float("nan")), InvalidArgumentError),
+    (dict(select="a", maximum_neck_ratio=False), TypeError)])
+def test_refine_action_refusals(kwargs, error):
+    with pytest.raises(error, match="^RefineAction: "):
+        RefineAction(**kwargs)
+
+
+def test_refine_action_refusal_names_the_value():
+    with pytest.raises(InvalidArgumentError, match=r"^RefineAction: select.*'a\\x00b'"):
+        RefineAction("a\0b")
+    with pytest.raises(InvalidArgumentError, match=r"^RefineAction: operations\[0\].*'x\\x00'"):
+        RefineAction("a", operations=[("x\0", {})])
+
+
+def test_refine_action_refuses_python_operations():
+    class Halve(Operation):
+        name = "test.refine_action_python_op"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return tile / 2
+
+    with pytest.raises(TypeError, match="^RefineAction: "):
+        RefineAction("a", operations=[(Halve, {})])
+    with pytest.raises(InvalidArgumentError, match="test.refine_action_python_op.*catalog operations"):
+        RefineAction("a", operations=[("test.refine_action_python_op", {})])
+
+
+def test_add_refuses_python_operations_in_an_action_built_earlier():
+    """An action built before the Operation subclass exists carries the name; add() is the
+    latest point and checks it, as it does for a string."""
+    early = RefineAction("a", operations=[("test.refine_action_late_python_op", {})])
+
+    class Late(Operation):
+        name = "test.refine_action_late_python_op"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return tile
+
+    with pytest.raises(InvalidArgumentError, match="test.refine_action_late_python_op.*catalog operations"):
+        PipelineSpec().add("segment.refine_objects", actions=[early])
+
+
+def test_add_refuses_python_operations_in_an_action_string():
+    class Third(Operation):
+        name = "test.refine_action_string_python_op"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return tile / 3
+
+    text = json.dumps([{"select": "a", "operations": [{"name": "test.refine_action_string_python_op",
+                                                       "parameters": {}}]}])
+    with pytest.raises(InvalidArgumentError, match="test.refine_action_string_python_op.*catalog operations"):
+        PipelineSpec().add("segment.refine_objects", actions=text)
+    # Catalog operations in a string, and malformed text (the library's to judge), pass.
+    ok = json.dumps([{"select": "a", "operations": [{"name": "pixel.distance_weight", "parameters": {}}]}])
+    assert PipelineSpec().add("segment.refine_objects", actions=ok).operations[0][1]["actions"] == ok
+    assert PipelineSpec().add("segment.refine_objects", actions="not json").operations[0][1]["actions"] == "not json"

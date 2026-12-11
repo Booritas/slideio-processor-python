@@ -24,7 +24,9 @@ py::tuple toPython(const sp::SlideRunResult& result) {
     py::list stages;
     for (int32_t i = 0; i < result.stageCount(); ++i) {
         stages.append(py::make_tuple(std::string(result.stageName(i)), result.stageRan(i),
-                                     result.stageObjectsWritten(i), result.stageTruncatedObjects(i)));
+                                     result.stageObjectsWritten(i), result.stageTruncatedObjects(i),
+                                     result.stageDroppedPixels(i), result.stageRemovedObjects(i),
+                                     result.stageKeptWholeObjects(i), result.stageOversizeObjects(i)));
     }
     py::list exports;
     for (int32_t i = 0; i < result.exportCount(); ++i) {
@@ -34,7 +36,8 @@ py::tuple toPython(const sp::SlideRunResult& result) {
 }
 
 // Runs with the GIL released for the whole C++ run. Returns (stages, exports): a list of
-// (name, ran, objects_written, truncated_objects) and a list of (file, bytes).
+// (name, ran, objects_written, truncated_objects, dropped_pixels, removed_objects,
+// kept_whole_objects, oversize_objects) and a list of (file, bytes).
 py::tuple run(sp::SlideRun& self, const py::object& progress, sp::CancellationSource& source) {
     std::unique_ptr<PythonProgress> observer;
     if (!progress.is_none()) observer = std::make_unique<PythonProgress>(progress, source);

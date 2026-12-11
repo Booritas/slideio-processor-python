@@ -195,6 +195,7 @@ class Operation:
         if "name" not in cls.__dict__:
             return
         _native._register_python_operation(cls, _snapshot(cls))
+        _python_operation_names.add(cls.name)
 
     def __init__(self, parameters):
         """Receives the stage's parameters, with defaults for the missing keys and without
@@ -228,6 +229,11 @@ class Operation:
         result.update(values)
         result["version"] = version
         return result
+
+
+# The names registered by Operation subclasses in this process: a RefineAction refuses them,
+# since an action's chain runs inside the library's block chain (design 2026-12-11 §6).
+_python_operation_names = set()
 
 
 def registered_operations():

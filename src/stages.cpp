@@ -3,6 +3,7 @@
 // the Python arguments are converted before and the answers built after.
 #include "bindings.hpp"
 #include "progress.hpp"
+#include "queries.hpp"
 
 #include <pybind11/stl.h>
 
@@ -72,7 +73,10 @@ struct DefinitionNames {
     std::vector<std::string> dependsOn;
     std::optional<std::string> writesRaster;
     std::vector<std::pair<std::string, std::string>> readsRasters;
-    std::vector<std::tuple<std::string, std::string, int32_t>> readsLayersAsRaster;
+    // (binding, layer, content, query): the query, when set, selects the objects the
+    // binding holds; its layer is the entry's layer.
+    std::vector<std::tuple<std::string, std::string, int32_t, std::optional<slideio_processor_python::QueryArgs>>>
+        readsLayersAsRaster;
     std::optional<std::string> restrictToLayer;
 };
 
@@ -96,8 +100,13 @@ std::string declareStage(sp::Workspace& workspace, const DefinitionNames& names,
     for (const auto& [binding, raster] : names.readsRasters) {
         definition.readsRaster(binding.c_str(), rasterOf(workspace, raster));
     }
-    for (const auto& [binding, layer, content] : names.readsLayersAsRaster) {
-        definition.readsLayerAsRaster(binding.c_str(), layerOf(workspace, layer), contentOf(content));
+    for (const auto& [binding, layer, content, query] : names.readsLayersAsRaster) {
+        if (query) {
+            definition.readsLayerAsRaster(binding.c_str(), slideio_processor_python::buildQuery(workspace, *query),
+                                          contentOf(content));
+        } else {
+            definition.readsLayerAsRaster(binding.c_str(), layerOf(workspace, layer), contentOf(content));
+        }
     }
     if (names.restrictToLayer) definition.restrictToLayer(layerOf(workspace, *names.restrictToLayer));
     sp::StageRegistry& stages = workspace.stages();
@@ -173,11 +182,16 @@ struct StageRunRow {
     int64_t objectsWritten = 0;
     int64_t edgesAsserted = 0;
     int64_t truncatedObjects = 0;
+    int64_t droppedPixels = 0;
+    int64_t removedObjects = 0;
+    int64_t keptWholeObjects = 0;
+    int64_t oversizeObjects = 0;
 };
 
 // Runs a stage with the GIL released for the whole library run (the name lookup and the
 // runner's construction included: both read the workspace). Returns (name, rerun,
-// objects_written, edges_asserted, truncated_objects).
+// objects_written, edges_asserted, truncated_objects, dropped_pixels, removed_objects,
+// kept_whole_objects, oversize_objects).
 py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::object& progress,
                    sp::CancellationSource& source) {
     std::unique_ptr<PythonProgress> observer;
@@ -198,6 +212,10 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
             row.objectsWritten = runner.objectsWritten();
             row.edgesAsserted = runner.edgesAsserted();
             row.truncatedObjects = runner.truncatedObjects();
+            row.droppedPixels = runner.droppedPixels();
+            row.removedObjects = runner.removedObjects();
+            row.keptWholeObjects = runner.keptWholeObjects();
+            row.oversizeObjects = runner.oversizeObjects();
         } catch (...) {
             failure = std::current_exception();
         }
@@ -208,7 +226,8 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
         if (kept) raiseKept(kept, failure);
     }
     if (failure) std::rethrow_exception(failure);
-    return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects);
+    return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects,
+                          row.droppedPixels, row.removedObjects, row.keptWholeObjects, row.oversizeObjects);
 }
 
 } // namespace
@@ -229,8 +248,19 @@ void bindStages(py::module_& m) {
            std::vector<std::string> readsLayers, std::vector<std::string> writesLayers,
            std::vector<std::string> annotatesLayers, std::vector<std::string> dependsOn,
            std::optional<std::string> writesRaster, std::vector<std::pair<std::string, std::string>> readsRasters,
-           std::vector<std::tuple<std::string, std::string, int32_t>> readsLayersAsRaster,
-           std::optional<std::string> restrictToLayer) {
+           const py::list& readsLayersAsRaster, std::optional<std::string> restrictToLayer) {
+            // The entries are read with the GIL held (a query's polygon comes from numpy
+            // arrays); the library calls run without it.
+            std::vector<std::tuple<std::string, std::string, int32_t, std::optional<slideio_processor_python::QueryArgs>>>
+                layerRasters;
+            for (const py::handle item : readsLayersAsRaster) {
+                const auto entry = item.cast<py::tuple>();
+                std::optional<slideio_processor_python::QueryArgs> query;
+                if (!entry[3].is_none()) query = slideio_processor_python::queryArgsOf(entry[3].cast<py::tuple>());
+                layerRasters.emplace_back(entry[0].cast<std::string>(), entry[1].cast<std::string>(),
+                                          entry[2].cast<int32_t>(), std::move(query));
+            }
+            py::gil_scoped_release release;
             const DefinitionNames names{name,
                                         std::move(readsLayers),
                                         std::move(writesLayers),
@@ -238,13 +268,13 @@ void bindStages(py::module_& m) {
                                         std::move(dependsOn),
                                         std::move(writesRaster),
                                         std::move(readsRasters),
-                                        std::move(readsLayersAsRaster),
+                                        std::move(layerRasters),
                                         std::move(restrictToLayer)};
             return declareStage(workspace, names, spec);
         },
         py::arg("workspace"), py::arg("name"), py::arg("spec"), py::arg("reads_layers"), py::arg("writes_layers"),
         py::arg("annotates_layers"), py::arg("depends_on"), py::arg("writes_raster"), py::arg("reads_rasters"),
-        py::arg("reads_layers_as_raster"), py::arg("restrict_to_layer"), Release());
+        py::arg("reads_layers_as_raster"), py::arg("restrict_to_layer"));
 
     m.def("_stage_names", &stageNames, py::arg("workspace"), Release());
 

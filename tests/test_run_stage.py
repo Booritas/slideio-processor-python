@@ -553,3 +553,31 @@ def test_override_reaches_csv(blob_slide, tmp_path):
     um2 = sorted(float(line.split(",")[header.index("area.um2")]) for line in lines[1:])
     assert len(um2) == len(pixel_areas) == 9
     assert um2 == pytest.approx([area * 0.0625 for area in pixel_areas])
+
+
+_COUNTS = ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects")
+
+
+def test_counts_are_zero_without_refinement(nuclei_workspace):
+    r = nuclei_workspace.run_stage("nuclei")
+    assert all(getattr(r, field) == 0 for field in _COUNTS)
+    assert all(type(getattr(r, field)) is int for field in _COUNTS)
+
+
+def test_watershed_reports_dropped_pixels(blob_slide, tmp_path):
+    """Markers that reach only 6 pixels cannot cover discs of radius 40: with Drop, the
+    unreached foreground is left out and counted."""
+    from slideio_processor import PipelineSpec, StageDefinition, Workspace
+
+    spec = (PipelineSpec()
+            .add("pixel.colour_convert", **{"from": "Rgb", "to": "Grey"})
+            .add("pixel.threshold_fixed", value=128.0, direction="Below")
+            .add("pixel.distance_transform")
+            .add("segment.watershed", minimumMarkerDistancePx=5, maximumMarkerSpacingPx=6,
+                 unreachedForeground="Drop"))
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("cells")
+        ws.declare_stage(StageDefinition("cells", spec, writes_layers=("cells",)))
+        r = ws.run_stage("cells")
+    assert r.dropped_pixels > 0
+    assert r.removed_objects == r.kept_whole_objects == r.oversize_objects == 0

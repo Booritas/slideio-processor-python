@@ -48,6 +48,7 @@ pybind11_add_module(slideio_processor_native
     src/errors.cpp
     src/exports.cpp
     src/objects.cpp
+    src/queries.cpp
     src/pipeline_file.cpp
     src/progress.cpp
     src/python_operation.cpp

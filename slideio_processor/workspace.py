@@ -63,13 +63,23 @@ class Raster:
 @dataclasses.dataclass(frozen=True)
 class StageRunResult:
     """What one run_stage() did. rerun tells whether it replaced an earlier run (the stage
-    was not Pending). truncated_objects counts dropped tile views, not distinct objects."""
+    was not Pending). truncated_objects counts dropped tile views, not distinct objects.
+    dropped_pixels counts the foreground pixels a segment.watershed with
+    unreachedForeground "Drop" left out (analysis-level pixels). The other three come from
+    segment.refine_objects: removed_objects the selected objects an action removed,
+    kept_whole_objects those left whole (their pieces absorbed into one, or the neck test
+    refusing the split), oversize_objects the objects larger than maximumObjectSizePx, kept
+    or left out as oversizeObjects says. Each is 0 for a stage without such an operation."""
 
     name: str
     rerun: bool
     objects_written: int
     edges_asserted: int
     truncated_objects: int
+    dropped_pixels: int
+    removed_objects: int
+    kept_whole_objects: int
+    oversize_objects: int
 
 
 def _name(value, what="the name"):

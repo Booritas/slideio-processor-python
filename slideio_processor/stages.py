@@ -7,12 +7,13 @@ import json
 import math
 import numbers
 import types
-from typing import List, Mapping, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple, Union
 
 from . import _geometry
 from ._loader import load_native
 from .errors import InvalidArgumentError
-from .operation import Operation
+from .objects import ObjectQuery
+from .operation import Operation, _python_operation_names
 from .pipeline_file import _text
 
 _native = load_native()
@@ -89,6 +90,140 @@ def _parameter(key, value):
                     f"got {value!r}")
 
 
+def _action_text(value, what):
+    try:
+        return _text(value, what)
+    except (TypeError, InvalidArgumentError) as error:
+        raise type(error)(f"RefineAction: {error}") from None
+
+
+def _is_action_list(value):
+    return isinstance(value, (list, tuple)) and any(isinstance(item, RefineAction) for item in value)
+
+
+def _actions_text(key, value):
+    for index, item in enumerate(value):
+        if not isinstance(item, RefineAction):
+            raise TypeError(f"PipelineSpec: parameter {key!r} mixes RefineAction with {item!r} at index {index}")
+    return json.dumps([item.to_dict() for item in value])
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class RefineAction:
+    """One action of segment.refine_objects: what is done to an object the selection binding
+    `select` (a reads_layers_as_raster entry of the stage) names. operations is a chain of
+    catalog operations, as (name, parameters) pairs, run on the object's own pixels and
+    ending in a segmenter; what it segments replaces the object. No operations removes the
+    object. Pieces smaller than minimum_piece_area_px (analysis-level pixels) are absorbed
+    into a neighbour; with two or more pieces the object is kept whole unless it is at most
+    maximum_neck_ratio as wide at the cut as its narrowest piece (1 accepts every split).
+
+    Python operations cannot be part of a chain: the library runs it inside its own block
+    evaluation, on worker threads. Pass a list of actions to PipelineSpec.add as actions=.
+    Two actions are equal when they spell the same JSON: an int, a float and a bool
+    parameter are read differently by the library, so {"k": 1} and {"k": 1.0} differ.
+    """
+
+    select: str
+    operations: Tuple[Tuple[str, Mapping], ...] = ()
+    minimum_piece_area_px: int = 0
+    maximum_neck_ratio: float = 1.0
+
+    def __post_init__(self):
+        put = object.__setattr__
+        if not isinstance(self.select, str):
+            raise TypeError(f"RefineAction: select must be a str, got {self.select!r}")
+        if not self.select:
+            raise InvalidArgumentError("RefineAction: select is empty")
+        _action_text(self.select, "select")
+        if not isinstance(self.operations, (list, tuple)):
+            raise TypeError(f"RefineAction: operations must be a list of (name, parameters), got {self.operations!r}")
+        put(self, "operations", tuple(_action_operation(index, entry) for index, entry in enumerate(self.operations)))
+        area = self.minimum_piece_area_px
+        if isinstance(area, bool) or not isinstance(area, numbers.Integral):
+            raise TypeError(f"RefineAction: minimum_piece_area_px must be an int, got {area!r}")
+        if not 0 <= int(area) <= _INT64_MAX:
+            raise InvalidArgumentError(
+                f"RefineAction: minimum_piece_area_px must be from 0 to {_INT64_MAX}, got {area!r}")
+        put(self, "minimum_piece_area_px", int(area))
+        ratio = self.maximum_neck_ratio
+        if isinstance(ratio, bool) or not isinstance(ratio, numbers.Real):
+            raise TypeError(f"RefineAction: maximum_neck_ratio must be a number, got {ratio!r}")
+        if not (math.isfinite(ratio) and 0.0 <= float(ratio) <= 1.0):
+            raise InvalidArgumentError(f"RefineAction: maximum_neck_ratio must be from 0 to 1, got {ratio!r}")
+        put(self, "maximum_neck_ratio", float(ratio))
+
+    def _key(self):
+        operations = json.dumps([[name, dict(parameters)] for name, parameters in self.operations], sort_keys=True)
+        return self.select, operations, self.minimum_piece_area_px, self.maximum_neck_ratio
+
+    def __eq__(self, other):
+        if not isinstance(other, RefineAction):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
+    def to_dict(self) -> dict:
+        """The action in segment.refine_objects' JSON spelling."""
+        return {"select": self.select,
+                "operations": [{"name": name, "parameters": dict(parameters)} for name, parameters in self.operations],
+                "minimumPieceAreaPx": self.minimum_piece_area_px,
+                "maximumNeckRatio": self.maximum_neck_ratio}
+
+
+def _refuse_python_operations_in(text):
+    """Refuses a Python operation named in segment.refine_objects' actions as JSON text: a
+    string given as such, or a list of RefineAction spelled out (an action built before its
+    Operation subclass was defined carries the name unchecked). Text that is not the expected
+    JSON is left to the library."""
+    try:
+        actions = json.loads(text)
+    except ValueError:
+        return
+    if not isinstance(actions, list):
+        return
+    for index, action in enumerate(actions):
+        operations = action.get("operations") if isinstance(action, dict) else None
+        if not isinstance(operations, list):
+            continue
+        for position, operation in enumerate(operations):
+            name = operation.get("name") if isinstance(operation, dict) else None
+            if isinstance(name, str) and name in _python_operation_names:
+                raise InvalidArgumentError(
+                    f"PipelineSpec: actions[{index}].operations[{position}]: {name!r} is a Python operation; "
+                    f"a chain takes catalog operations only")
+
+
+def _action_operation(index, entry):
+    """One (name, parameters) entry of a RefineAction's chain, checked and converted."""
+    where = f"RefineAction: operations[{index}]"
+    if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+        raise TypeError(f"{where} must be a (name, parameters) pair, got {entry!r}")
+    name, parameters = entry
+    if isinstance(name, type) and issubclass(name, Operation):
+        raise TypeError(f"{where}: {name.__name__} is a Python operation; a chain takes catalog operations only")
+    if not isinstance(name, str):
+        raise TypeError(f"{where}: the name must be a str, got {name!r}")
+    if not name:
+        raise InvalidArgumentError(f"{where}: the name is empty")
+    _action_text(name, f"operations[{index}]: the name")
+    if name in _python_operation_names:
+        raise InvalidArgumentError(f"{where}: {name!r} is a Python operation; a chain takes catalog operations only")
+    if not isinstance(parameters, Mapping):
+        raise TypeError(f"{where}: the parameters must be a mapping, got {parameters!r}")
+    converted = {}
+    for key, value in parameters.items():
+        try:
+            _spec_text(key, "a parameter name")
+            converted[key] = _parameter(key, value)
+        except (TypeError, InvalidArgumentError) as error:
+            text = str(error).removeprefix("PipelineSpec: ")
+            raise type(error)(f"{where}: {text}") from None
+    return name, types.MappingProxyType(converted)
+
+
 class PipelineSpec:
     """What a stage computes: the channels, the analysis level, an optional rectangle or
     polygon (level-0 pixels) and an ordered list of operations with their parameters.
@@ -123,8 +258,9 @@ class PipelineSpec:
         """Appends an operation: a catalog name with its parameters, or an Operation
         subclass, whose stage_parameters(**parameters) (its defaults, the values given and
         "version") become the parameters. Parameter values are bool, int, float, str or a
-        list or tuple of numbers. Nothing is resolved here; an unknown name fails when the
-        stage runs."""
+        list or tuple of numbers; a list of RefineAction is stored as its JSON text, and so
+        is an empty list given as segment.refine_objects' actions. Nothing is resolved here;
+        an unknown name fails when the stage runs."""
         if isinstance(operation, type) and issubclass(operation, Operation):
             name = _spec_text(getattr(operation, "name", None), "the operation's name")
             parameters = operation.stage_parameters(**parameters)
@@ -137,7 +273,15 @@ class PipelineSpec:
         converted = {}
         for key, value in parameters.items():
             _spec_text(key, "a parameter name")
-            converted[key] = _parameter(key, value)
+            refine_actions = name == "segment.refine_objects" and key == "actions"
+            if refine_actions and isinstance(value, (list, tuple)) and not value:
+                converted[key] = "[]"
+            elif _is_action_list(value):
+                converted[key] = _actions_text(key, value)
+            else:
+                converted[key] = _parameter(key, value)
+            if refine_actions and isinstance(converted[key], str):
+                _refuse_python_operations_in(converted[key])
         self._data["operations"].append({"name": name, "parameters": converted})
         return self
 
@@ -221,12 +365,32 @@ def _mapping(value, what):
     return dict(value)
 
 
+def _raster_query(query, binding):
+    """query, checked as a reads_layers_as_raster entry: it must name its layer, may neither
+    limit nor include in-flight stages, and every measurement bound must be finite (the
+    library refuses all three, naming the binding; this names the value)."""
+    where = f"StageDefinition: reads_layers_as_raster[{binding!r}]"
+    if query.layer is None:
+        raise InvalidArgumentError(f"{where}: the query must set layer")
+    if query.limit is not None:
+        raise InvalidArgumentError(f"{where}: the query must not set limit, got {query.limit!r}")
+    if query.include_in_flight:
+        raise InvalidArgumentError(f"{where}: the query must not set include_in_flight")
+    for what, bounds in (("at_least", query.at_least), ("at_most", query.at_most)):
+        for name, bound in bounds.items():
+            if not math.isfinite(bound):
+                raise InvalidArgumentError(f"{where}: {what}[{name!r}] is not finite, got {bound!r}")
+    return query
+
+
 @dataclasses.dataclass(frozen=True)
 class StageDefinition:
     """A stage by names: what it computes (pipeline) and the layers and rasters it reads
     and writes. reads_rasters maps a binding name to a raster; reads_layers_as_raster maps a
-    binding name to (layer, LayerRasterContent). The workspace resolves every name when the
-    stage is declared."""
+    binding name to (layer, LayerRasterContent), where layer is a layer name or an ObjectQuery
+    whose layer is set: the binding then holds only the objects the query selects (limit and
+    include_in_flight are refused). The workspace resolves every name when the stage is
+    declared."""
 
     name: str
     pipeline: PipelineSpec
@@ -236,7 +400,7 @@ class StageDefinition:
     depends_on: Tuple[str, ...] = ()
     writes_raster: Optional[str] = None
     reads_rasters: Mapping[str, str] = dataclasses.field(default_factory=dict)
-    reads_layers_as_raster: Mapping[str, Tuple[str, LayerRasterContent]] = dataclasses.field(default_factory=dict)
+    reads_layers_as_raster: Mapping[str, Tuple[Union[str, ObjectQuery], LayerRasterContent]] = dataclasses.field(default_factory=dict)
     restrict_to_layer: Optional[str] = None
 
     def __post_init__(self):
@@ -272,7 +436,15 @@ class StageDefinition:
             except ValueError:
                 raise InvalidArgumentError(f"StageDefinition: reads_layers_as_raster[{binding!r}]: "
                                            f"{content!r} is not a LayerRasterContent") from None
-            layers[binding] = (_definition_name(layer, "a layer in reads_layers_as_raster"), content)
+            if isinstance(layer, ObjectQuery):
+                layers[binding] = (_raster_query(layer, binding), content)
+                continue
+            try:
+                layer = _definition_name(layer, "a layer in reads_layers_as_raster")
+            except TypeError:
+                raise TypeError(f"StageDefinition: reads_layers_as_raster[{binding!r}]: the layer must be "
+                                f"a str or an ObjectQuery, got {layer!r}") from None
+            layers[binding] = (layer, content)
         put(self, "reads_layers_as_raster", types.MappingProxyType(layers))
 
 
@@ -316,5 +488,7 @@ def _declare(handle, definition):
         list(definition.reads_layers), list(definition.writes_layers), list(definition.annotates_layers),
         list(definition.depends_on), definition.writes_raster,
         list(definition.reads_rasters.items()),
-        [(binding, layer, int(content)) for binding, (layer, content) in definition.reads_layers_as_raster.items()],
+        [(binding, layer.layer, int(content), layer._native()) if isinstance(layer, ObjectQuery)
+         else (binding, layer, int(content), None)
+         for binding, (layer, content) in definition.reads_layers_as_raster.items()],
         definition.restrict_to_layer)

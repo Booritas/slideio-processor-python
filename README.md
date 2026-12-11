@@ -243,3 +243,65 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   (`configure_logging(file=...)`), the Python log records and the export files therefore fall
   under the deployment's HIPAA Security Rule and GDPR controls for their storage and access.
   Choose a `slide_id` that is not patient-identifying.
+
+### Refining objects
+
+`segment.refine_objects` revisits the objects of an earlier stage, one at a time, and splits,
+replaces or removes the ones a query selects. The raw objects must be in a **primitive**
+layer (`declare_primitive_layer`), since every refined object records a derived-from edge to
+the raw object it came from; the refined objects go to a new layer.
+
+```python
+from slideio_processor import (LayerRasterContent, ObjectQuery, PipelineSpec, RefineAction,
+                               StageDefinition)
+
+anchor = LayerRasterContent.OBJECT_ANCHOR
+split = RefineAction("clumps", operations=[
+    ("pixel.distance_weight", {"maximumDistancePx": 20}),
+    ("segment.watershed", {"minimumMarkerDistancePx": 6, "maximumMarkerSpacingPx": 40})],
+    maximum_neck_ratio=0.85)
+ws.declare_stage(StageDefinition(
+    "refined",
+    PipelineSpec()
+    .add("pixel.colour_convert", **{"from": "Rgb", "to": "Grey"})
+    .add("pixel.threshold_fixed", value=128.0, direction="Below")
+    .add("segment.refine_objects", auxiliaryName="all", maximumObjectSizePx=64,
+         actions=[RefineAction("junk"), split]),
+    reads_layers_as_raster={
+        "all": ("raw", anchor),
+        "junk": (ObjectQuery(layer="raw", at_most={"area": 40.0}), anchor),
+        "clumps": (ObjectQuery(layer="raw", at_least={"area": 650.0}), anchor)},
+    restrict_to_layer="raw", writes_layers=("refined",)))
+result = ws.run_stage("refined")
+print(result.removed_objects, result.kept_whole_objects, result.oversize_objects)
+```
+
+- **Selections.** An entry of `reads_layers_as_raster` takes an `ObjectQuery` in place of a
+  layer name; its `layer` must be set, and `limit` and `include_in_flight` are refused. The
+  binding then holds only the selected objects. `auxiliaryName` names the unfiltered binding
+  of every raw object.
+- **Actions.** Each `RefineAction` names a selection binding (`select`) and a chain of catalog
+  operations ending in a segmenter, run on the object's own pixels; what it segments
+  replaces the object, and no operations removes it. The first action whose selection names
+  an object applies; an object no action selects passes through unchanged. Pieces smaller
+  than `minimum_piece_area_px` are absorbed into a neighbour; `maximum_neck_ratio` keeps an
+  object whole unless it is that much narrower at the cut than its narrowest piece. Pass the
+  actions as a list to `PipelineSpec.add(..., actions=[...])`; an empty list, or leaving
+  `actions` out, means none. Python operations cannot be part of a chain.
+- **Measurements to select on.** `PlaneMean` (a measurement kind a segmenter records when
+  `measurements` names it) stores `plane.<i>.mean`, the mean of each input plane under the
+  object, so a raw stage can record what a later selection bounds.
+- **Counts.** `StageRunResult` and `SlideRun`'s `StageResult` report `removed_objects`,
+  `kept_whole_objects` (split refused, or pieces absorbed into one), `oversize_objects`
+  (larger than `maximumObjectSizePx`; `oversizeObjects` keeps, drops or fails on them) and
+  `dropped_pixels` (`segment.watershed` with `unreachedForeground="Drop"`).
+- **Pipeline files.** A query is stored with the stage, so `PipelineFile.from_workspace` and
+  `SlideRun` select the same objects on another run. `SlideRun` declares every stage of the
+  file before it runs any, so a `label` filter resolves only against a workspace whose
+  vocabulary already holds the label (on a fresh workspace it refuses the run, even when an
+  earlier stage of the file adds the label), and a `stage` filter must name a stage that comes
+  earlier in the file. `intersecting` and `within` are pixel coordinates of the slide the
+  file was made on.
+- **Python operations.** `RefineAction` and `PipelineSpec.add` refuse a Python operation in an
+  action's chain when it is registered in the process at that time; a pipeline file loaded
+  elsewhere is not checked, so keep chains to catalog operations.

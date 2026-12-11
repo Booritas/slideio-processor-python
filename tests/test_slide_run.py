@@ -313,3 +313,11 @@ def test_run_pixel_size_invalid_refused(blob_slide, three_stage_json, tmp_path, 
 def test_run_slide_pixel_size_must_be_bool(blob_slide, three_stage_json, tmp_path, value):
     with pytest.raises(InvalidArgumentError, match=re.escape(repr(value))):
         _run(blob_slide, tmp_path, three_stage_json, slide_pixel_size=value)
+
+
+def test_stage_result_has_the_counts(blob_slide, three_stage_json, tmp_path):
+    result = _run(blob_slide, tmp_path, three_stage_json).run()
+    for stage in result.stages:
+        for field in ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects"):
+            assert getattr(stage, field) == 0
+            assert type(getattr(stage, field)) is int
