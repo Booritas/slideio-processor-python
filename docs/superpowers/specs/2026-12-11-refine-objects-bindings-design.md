@@ -117,8 +117,9 @@ class RefineAction:
 - `PipelineSpec.add`: a parameter value that is a non-empty list or tuple whose items are
   all `RefineAction` becomes the JSON text of `[a.to_dict() ...]`; a list mixing
   `RefineAction` with anything else is a `TypeError` naming the key and the index of the
-  first item that is not one. An empty list keeps today's meaning (an empty number list);
-  callers omit `actions` to get the library's default `"[]"`. A JSON string passed directly
+  first item that is not one. An empty list or tuple given as `segment.refine_objects`'
+  `actions` is stored as `"[]"` (amended 2026-12-11: a list would fail when the stage runs);
+  for other operations an empty list keeps today's meaning (an empty number list). A JSON string passed directly
   still works. The stored spec holds the string, so `operations` and `to_json()` show the
   string.
 

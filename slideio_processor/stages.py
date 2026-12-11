@@ -90,6 +90,13 @@ def _parameter(key, value):
                     f"got {value!r}")
 
 
+def _action_text(value, what):
+    try:
+        return _text(value, what)
+    except (TypeError, InvalidArgumentError) as error:
+        raise type(error)(f"RefineAction: {error}") from None
+
+
 def _is_action_list(value):
     return isinstance(value, (list, tuple)) and any(isinstance(item, RefineAction) for item in value)
 
@@ -101,7 +108,7 @@ def _actions_text(key, value):
     return json.dumps([item.to_dict() for item in value])
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, eq=False)
 class RefineAction:
     """One action of segment.refine_objects: what is done to an object the selection binding
     `select` (a reads_layers_as_raster entry of the stage) names. operations is a chain of
@@ -113,6 +120,8 @@ class RefineAction:
 
     Python operations cannot be part of a chain: the library runs it inside its own block
     evaluation, on worker threads. Pass a list of actions to PipelineSpec.add as actions=.
+    Two actions are equal when they spell the same JSON: an int, a float and a bool
+    parameter are read differently by the library, so {"k": 1} and {"k": 1.0} differ.
     """
 
     select: str
@@ -126,6 +135,7 @@ class RefineAction:
             raise TypeError(f"RefineAction: select must be a str, got {self.select!r}")
         if not self.select:
             raise InvalidArgumentError("RefineAction: select is empty")
+        _action_text(self.select, "select")
         if not isinstance(self.operations, (list, tuple)):
             raise TypeError(f"RefineAction: operations must be a list of (name, parameters), got {self.operations!r}")
         put(self, "operations", tuple(_action_operation(index, entry) for index, entry in enumerate(self.operations)))
@@ -143,9 +153,17 @@ class RefineAction:
             raise InvalidArgumentError(f"RefineAction: maximum_neck_ratio must be from 0 to 1, got {ratio!r}")
         put(self, "maximum_neck_ratio", float(ratio))
 
-    def __hash__(self):
+    def _key(self):
         operations = json.dumps([[name, dict(parameters)] for name, parameters in self.operations], sort_keys=True)
-        return hash((self.select, operations, self.minimum_piece_area_px, self.maximum_neck_ratio))
+        return self.select, operations, self.minimum_piece_area_px, self.maximum_neck_ratio
+
+    def __eq__(self, other):
+        if not isinstance(other, RefineAction):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
 
     def to_dict(self) -> dict:
         """The action in segment.refine_objects' JSON spelling."""
@@ -156,8 +174,10 @@ class RefineAction:
 
 
 def _refuse_python_operations_in(text):
-    """Refuses a Python operation named in segment.refine_objects' actions given as JSON text,
-    as RefineAction does. Text that is not the expected JSON is left to the library."""
+    """Refuses a Python operation named in segment.refine_objects' actions as JSON text: a
+    string given as such, or a list of RefineAction spelled out (an action built before its
+    Operation subclass was defined carries the name unchecked). Text that is not the expected
+    JSON is left to the library."""
     try:
         actions = json.loads(text)
     except ValueError:
@@ -188,6 +208,7 @@ def _action_operation(index, entry):
         raise TypeError(f"{where}: the name must be a str, got {name!r}")
     if not name:
         raise InvalidArgumentError(f"{where}: the name is empty")
+    _action_text(name, f"operations[{index}]: the name")
     if name in _python_operation_names:
         raise InvalidArgumentError(f"{where}: {name!r} is a Python operation; a chain takes catalog operations only")
     if not isinstance(parameters, Mapping):
@@ -237,9 +258,9 @@ class PipelineSpec:
         """Appends an operation: a catalog name with its parameters, or an Operation
         subclass, whose stage_parameters(**parameters) (its defaults, the values given and
         "version") become the parameters. Parameter values are bool, int, float, str or a
-        list or tuple of numbers; a non-empty list of RefineAction (segment.refine_objects'
-        actions) is stored as its JSON text. Nothing is resolved here; an unknown name fails
-        when the stage runs."""
+        list or tuple of numbers; a list of RefineAction is stored as its JSON text, and so
+        is an empty list given as segment.refine_objects' actions. Nothing is resolved here;
+        an unknown name fails when the stage runs."""
         if isinstance(operation, type) and issubclass(operation, Operation):
             name = _spec_text(getattr(operation, "name", None), "the operation's name")
             parameters = operation.stage_parameters(**parameters)
@@ -252,9 +273,15 @@ class PipelineSpec:
         converted = {}
         for key, value in parameters.items():
             _spec_text(key, "a parameter name")
-            converted[key] = _actions_text(key, value) if _is_action_list(value) else _parameter(key, value)
-            if name == "segment.refine_objects" and key == "actions" and isinstance(value, str):
-                _refuse_python_operations_in(value)
+            refine_actions = name == "segment.refine_objects" and key == "actions"
+            if refine_actions and isinstance(value, (list, tuple)) and not value:
+                converted[key] = "[]"
+            elif _is_action_list(value):
+                converted[key] = _actions_text(key, value)
+            else:
+                converted[key] = _parameter(key, value)
+            if refine_actions and isinstance(converted[key], str):
+                _refuse_python_operations_in(converted[key])
         self._data["operations"].append({"name": name, "parameters": converted})
         return self
 
@@ -339,8 +366,9 @@ def _mapping(value, what):
 
 
 def _raster_query(query, binding):
-    """query, checked as a reads_layers_as_raster entry: it must name its layer, and may
-    neither limit nor include in-flight stages (the library refuses both)."""
+    """query, checked as a reads_layers_as_raster entry: it must name its layer, may neither
+    limit nor include in-flight stages, and every measurement bound must be finite (the
+    library refuses all three, naming the binding; this names the value)."""
     where = f"StageDefinition: reads_layers_as_raster[{binding!r}]"
     if query.layer is None:
         raise InvalidArgumentError(f"{where}: the query must set layer")
@@ -348,6 +376,10 @@ def _raster_query(query, binding):
         raise InvalidArgumentError(f"{where}: the query must not set limit, got {query.limit!r}")
     if query.include_in_flight:
         raise InvalidArgumentError(f"{where}: the query must not set include_in_flight")
+    for what, bounds in (("at_least", query.at_least), ("at_most", query.at_most)):
+        for name, bound in bounds.items():
+            if not math.isfinite(bound):
+                raise InvalidArgumentError(f"{where}: {what}[{name!r}] is not finite, got {bound!r}")
     return query
 
 

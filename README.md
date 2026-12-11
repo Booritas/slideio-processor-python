@@ -286,8 +286,8 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
   an object applies; an object no action selects passes through unchanged. Pieces smaller
   than `minimum_piece_area_px` are absorbed into a neighbour; `maximum_neck_ratio` keeps an
   object whole unless it is that much narrower at the cut than its narrowest piece. Pass the
-  actions as a list to `PipelineSpec.add(..., actions=[...])`; leave `actions` out, rather
-  than passing `[]`, for none. Python operations cannot be part of a chain.
+  actions as a list to `PipelineSpec.add(..., actions=[...])`; an empty list, or leaving
+  `actions` out, means none. Python operations cannot be part of a chain.
 - **Measurements to select on.** `PlaneMean` (a measurement kind a segmenter records when
   `measurements` names it) stores `plane.<i>.mean`, the mean of each input plane under the
   object, so a raw stage can record what a later selection bounds.
@@ -300,8 +300,8 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
   file before it runs any, so a `label` filter resolves only against a workspace whose
   vocabulary already holds the label (on a fresh workspace it refuses the run, even when an
   earlier stage of the file adds the label), and a `stage` filter must name a stage that comes
-  earlier in the file. `intersecting` and `within` are pixel coordinates of the slide the file was made
-  on.
+  earlier in the file. `intersecting` and `within` are pixel coordinates of the slide the
+  file was made on.
 - **Python operations.** `RefineAction` and `PipelineSpec.add` refuse a Python operation in an
   action's chain when it is registered in the process at that time; a pipeline file loaded
   elsewhere is not checked, so keep chains to catalog operations.

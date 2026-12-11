@@ -265,10 +265,18 @@ def test_query_entry_is_kept():
 
 @pytest.mark.parametrize("query", [ObjectQuery(at_least={"area": 1.0}),
                                    ObjectQuery(layer="raw", limit=5),
-                                   ObjectQuery(layer="raw", include_in_flight=True)])
+                                   ObjectQuery(layer="raw", include_in_flight=True),
+                                   ObjectQuery(layer="raw", at_least={"area": float("inf")}),
+                                   ObjectQuery(layer="raw", at_most={"area": float("-inf")})])
 def test_query_entry_refused(query):
     with pytest.raises(InvalidArgumentError, match="'sel'"):
         StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (query, _ANCHOR)})
+
+
+def test_query_entry_with_a_non_finite_bound_names_it():
+    q = ObjectQuery(layer="raw", at_least={"area": float("inf")})
+    with pytest.raises(InvalidArgumentError, match=r"'sel'.*at_least\['area'\].*inf"):
+        StageDefinition("s", nuclei_spec(), reads_layers_as_raster={"sel": (q, _ANCHOR)})
 
 
 def test_query_entry_of_wrong_type_refused():
@@ -350,9 +358,22 @@ def test_removal_action_has_no_operations():
 
 def test_refine_action_is_frozen_and_hashable():
     a = RefineAction("a", operations=[("pixel.distance_weight", {"maximumDistancePx": 4})])
-    assert a == RefineAction("a", operations=(("pixel.distance_weight", {"maximumDistancePx": 4}),))
+    b = RefineAction("a", operations=(("pixel.distance_weight", {"maximumDistancePx": 4}),))
+    assert a == b and hash(a) == hash(b)
+    assert a != "a"
     with pytest.raises(Exception):
         a.select = "b"
+
+
+def test_refine_action_equality_follows_the_spelling():
+    """The library reads an int, a float and a bool parameter differently, so actions that
+    spell them differently are different, and equal actions hash equally."""
+    one = RefineAction("a", operations=[("x", {"k": 1})])
+    one_point_zero = RefineAction("a", operations=[("x", {"k": 1.0})])
+    true = RefineAction("a", operations=[("x", {"k": True})])
+    assert one != one_point_zero and one != true and one_point_zero != true
+    assert len({one, one_point_zero, true}) == 3
+    assert one == RefineAction("a", operations=[("x", {"k": 1})])
 
 
 def test_add_spells_actions():
@@ -372,6 +393,14 @@ def test_add_keeps_an_empty_list():
     assert PipelineSpec().add("x", actions=[]).operations[0][1]["actions"] == []
 
 
+def test_add_spells_an_empty_action_list_as_text():
+    """segment.refine_objects takes actions as JSON text; [] would fail when the stage runs."""
+    for empty in ([], ()):
+        spec = PipelineSpec().add("segment.refine_objects", actions=empty)
+        assert spec.operations[0][1]["actions"] == "[]"
+        assert PipelineSpec.from_json(spec.to_json()) == spec
+
+
 def test_add_keeps_an_action_string():
     text = '[{"select": "a"}]'
     assert PipelineSpec().add("x", actions=text).operations[0][1]["actions"] == text
@@ -380,6 +409,10 @@ def test_add_keeps_an_action_string():
 @pytest.mark.parametrize("kwargs, error", [
     (dict(select=""), InvalidArgumentError),
     (dict(select=3), TypeError),
+    (dict(select="a\0b"), InvalidArgumentError),
+    (dict(select="\ud800"), InvalidArgumentError),
+    (dict(select="a", operations=[("x\0", {})]), InvalidArgumentError),
+    (dict(select="a", operations=[("\udc00", {})]), InvalidArgumentError),
     (dict(select="a", operations=[("", {})]), InvalidArgumentError),
     (dict(select="a", operations=["pixel.threshold_fixed"]), TypeError),
     (dict(select="a", operations=[("x", {"k": object()})]), TypeError),
@@ -395,6 +428,13 @@ def test_refine_action_refusals(kwargs, error):
         RefineAction(**kwargs)
 
 
+def test_refine_action_refusal_names_the_value():
+    with pytest.raises(InvalidArgumentError, match=r"^RefineAction: select.*'a\\x00b'"):
+        RefineAction("a\0b")
+    with pytest.raises(InvalidArgumentError, match=r"^RefineAction: operations\[0\].*'x\\x00'"):
+        RefineAction("a", operations=[("x\0", {})])
+
+
 def test_refine_action_refuses_python_operations():
     class Halve(Operation):
         name = "test.refine_action_python_op"
@@ -408,6 +448,23 @@ def test_refine_action_refuses_python_operations():
         RefineAction("a", operations=[(Halve, {})])
     with pytest.raises(InvalidArgumentError, match="test.refine_action_python_op.*catalog operations"):
         RefineAction("a", operations=[("test.refine_action_python_op", {})])
+
+
+def test_add_refuses_python_operations_in_an_action_built_earlier():
+    """An action built before the Operation subclass exists carries the name; add() is the
+    latest point and checks it, as it does for a string."""
+    early = RefineAction("a", operations=[("test.refine_action_late_python_op", {})])
+
+    class Late(Operation):
+        name = "test.refine_action_late_python_op"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return tile
+
+    with pytest.raises(InvalidArgumentError, match="test.refine_action_late_python_op.*catalog operations"):
+        PipelineSpec().add("segment.refine_objects", actions=[early])
 
 
 def test_add_refuses_python_operations_in_an_action_string():
