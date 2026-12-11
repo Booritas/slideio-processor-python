@@ -429,3 +429,94 @@ def test_refine_refused_in_fluorescence(example, blob_slide, tmp_path):
     with pytest.raises(SystemExit, match="--refine applies to --mode brightfield only"):
         example.main(argv)
     assert not (tmp_path / "ws").exists()
+
+
+@pytest.fixture
+def clumped_slide(tmp_path):
+    """A 1200x1200 RGB PNG at 72 dpi (so the script assumes 0.25 um per pixel): a pink tissue
+    square, eight separate purple discs of radius 12 px and four lines of three such discs
+    with centres 10 px apart. The raw watershed (--nucleus-diameter-um 9) leaves each line as
+    one object about 2.1 times a disc's area, so --refine selects it as a clump."""
+    import numpy as np
+    from PIL import Image
+
+    size, radius = 1200, 12
+    image = np.full((size, size, 3), 255.0)
+    image[50:1150, 50:1150] = (240, 190, 215)
+    yy, xx = np.mgrid[0:size, 0:size]
+    inside = np.zeros((size, size), bool)
+    centres = [(150 + 120 * i, 200) for i in range(8)]
+    centres += [(200 + 250 * i + 10 * k, 600) for i in range(4) for k in range(3)]
+    for cx, cy in centres:
+        inside |= np.hypot(xx - cx, yy - cy) <= radius
+    image[inside] = (70, 40, 120)
+    path = tmp_path / "clumped.png"
+    Image.fromarray(image.astype(np.uint8)).save(path, dpi=(72, 72))
+    return path
+
+
+def _refine_argv(slide, tmp_path, *extra, ws="ws", out="out"):
+    return [str(slide), "--workspace", str(tmp_path / ws), "--out", str(tmp_path / out),
+            "--nucleus-diameter-um", "9", "--hematoxylin-threshold", "0.3", *extra]
+
+
+def _features(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["features"]
+
+
+def test_refine_splits_clumps(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1"))
+    printed = capsys.readouterr().out
+    assert "refinement: 12 raw -> 20 nuclei: 0 removed, 8 added by splits, 0 kept whole, 0 oversize" in printed
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 20
+    assert len(_features(tmp_path / "out" / "nuclei_raw.geojson")) == 12
+
+
+def test_refine_neck_test_keeps_clumps_whole(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine"))
+    printed = capsys.readouterr().out
+    assert "refinement: 12 raw -> 12 nuclei: 0 removed, 0 added by splits, 4 kept whole, 0 oversize" in printed
+
+
+def test_refine_rerun_is_up_to_date(example, clumped_slide, tmp_path, capsys):
+    argv = _refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1")
+    example.main(argv)
+    capsys.readouterr()
+    example.main(argv)
+    printed = capsys.readouterr().out
+    for stage in ("tissue", "nuclei_raw", "nuclei"):
+        assert f"stage {stage}: up to date" in printed
+    assert "refinement: 12 raw -> 20 nuclei (up to date)" in printed
+
+
+def test_refine_off_restores_today(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--neck-ratio", "1"))
+    example.main(_refine_argv(clumped_slide, tmp_path))
+    example.main(_refine_argv(clumped_slide, tmp_path, ws="ws_plain", out="out_plain"))
+    def shapes(path):
+        # Ids are the workspace's own (the refined workspace declared nuclei_raw first).
+        return [(f["geometry"], f["properties"]["measurements"]) for f in _features(path)]
+
+    assert shapes(tmp_path / "out" / "nuclei.geojson") == shapes(tmp_path / "out_plain" / "nuclei.geojson")
+    assert len(_features(tmp_path / "out_plain" / "nuclei.geojson")) == 12
+
+
+def test_refine_empty_region(example, clumped_slide, tmp_path, capsys):
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine", "--roi", "100,900,200,200"))
+    assert "refinement: 0 raw -> 0 nuclei" in capsys.readouterr().out
+
+
+def test_refine_pipeline_file(example, clumped_slide, tmp_path, capsys):
+    import numpy as np
+    from slideio_processor import Workspace
+
+    example.main(_refine_argv(clumped_slide, tmp_path, "--refine"))
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        stages = json.load(f)["stages"]
+    assert [s["stage"] for s in stages] == ["tissue", "nuclei_raw", "nuclei"]
+    queries = [e["query"] for e in stages[2]["readsLayersAsRaster"] if "query" in e]
+    assert len(queries) == 1
+    with Workspace.open_read_only(tmp_path / "ws") as ws:
+        median = float(np.median([o.measurements["area"] for o in ws.objects(layer="nuclei_raw")]))
+    assert queries[0]["atLeast"] == [{"name": "area", "value": pytest.approx(1.8 * median)}]
