@@ -14,6 +14,7 @@ from .pipeline_file import _path_string, _text
 
 _INT32_MIN = -(2**31)
 _INT32_MAX = 2**31 - 1
+_RUN_IN_PROGRESS = "SlideRun: a run of this object is in progress"
 
 _native = load_native()
 
@@ -163,7 +164,7 @@ class SlideRun:
         if not text:
             raise InvalidArgumentError(f"SlideRun: the import path must not be empty, got {path!r}")
         if not self._lock.acquire(blocking=False):
-            raise InvalidArgumentError("SlideRun: a run of this object is in progress")
+            raise InvalidArgumentError(_RUN_IN_PROGRESS)
         try:
             self._run.import_path(stage, text)
         finally:
@@ -194,7 +195,7 @@ class SlideRun:
         in progress raises InvalidArgumentError.
         """
         if not self._lock.acquire(blocking=False):
-            raise InvalidArgumentError("SlideRun: a run of this object is already in progress")
+            raise InvalidArgumentError(_RUN_IN_PROGRESS)
         try:
             for module in self._requires:
                 try:

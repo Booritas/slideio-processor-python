@@ -537,6 +537,12 @@ def test_import_definition_refused(case):
     assert named in str(info.value)
 
 
+def test_label_values_with_a_pipeline_is_refused():
+    with pytest.raises(InvalidArgumentError, match="^StageDefinition: label_values is accepted only with imports_file$"):
+        StageDefinition("s", nuclei_spec(), writes_layers=("nuclei",), label_values={7: "x"})
+    assert StageDefinition("s", nuclei_spec(), label_values={}).label_values == {}
+
+
 def test_import_definition_normalises(tmp_path):
     d = StageDefinition("import", None, writes_layers=("cells",),
                         imports_file=(ImportKind.LABEL_MASK, tmp_path / "m.tif"), label_values={2: "b", 1: "a"})

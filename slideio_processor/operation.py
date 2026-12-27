@@ -138,6 +138,8 @@ def _parameter_snapshot(key, value, refuse):
         if not isinstance(choices, tuple) or not choices or not all(_is_text(c) for c in choices):
             refuse(f"parameters: the choices of {key!r} must be a non-empty tuple or list of str without NUL, "
                    f"got {choices!r}")
+        if len(set(choices)) != len(choices):
+            refuse(f"parameters: the choices of {key!r} repeat a value")
         if default not in choices:
             refuse(f"parameters: the default of {key!r} must be one of its choices {choices!r}, got {default!r}")
 
@@ -226,7 +228,7 @@ def _snapshot(cls):
         refuse(f"parameters must be a dict, got {type(parameters).__name__}")
     declared = {}
     for key, value in parameters.items():
-        if not isinstance(key, str) or not key or "\0" in key:
+        if not _is_text(key) or not key:
             refuse(f"parameters: the key {key!r} must be a non-empty str without NUL")
         if key in _RESERVED:
             refuse(f"parameters: the key {key!r} is reserved")

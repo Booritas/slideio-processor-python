@@ -91,6 +91,9 @@ _DECLARATION_CASES = {
     "non_finite_default": ({"parameters": {"m": float("inf")}}, "'m'"),
     "unit_not_str": ({"parameters": {"m": Parameter(1, unit=2)}}, "'m'"),
     "nul_in_class_description": ({"description": "a\0b"}, "description"),
+    "surrogate_key": ({"parameters": {"m\ud800": 1}}, "'m\\ud800'"),  # a key is valid text
+    "duplicate_choices": ({"parameters": {"m": Parameter(1, choices=[1, 1])}}, "'m'"),
+    "repeated_choice": ({"parameters": {"m": Parameter("a", choices=["a", "a"])}}, "the choices of 'm' repeat a value"),
 }
 
 
@@ -205,6 +208,21 @@ def test_unknown_parameter_refused_before_run(blob_slide, tmp_path):
 
     with pytest.raises(InvalidArgumentError, match="extra_key"):
         _run(blob_slide, tmp_path, K.name, {"version": "1", "k": 0.5, "extra_key": 1}).run()
+    assert not (tmp_path / "run" / "ws").exists()
+
+
+def test_target_layer_of_a_raster_class_refused_before_run(blob_slide, tmp_path):
+    # The one reserved key the factory does not handle for a RASTER class.
+    class K(Operation):
+        name = "test.target_layer_of_a_raster_class_refused_before_run"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            return _mean(tile)
+
+    with pytest.raises(InvalidArgumentError, match="unknown stage parameter 'targetLayer'"):
+        _run(blob_slide, tmp_path, K.name, {"version": "1", "targetLayer": "dark"}).run()
     assert not (tmp_path / "run" / "ws").exists()
 
 

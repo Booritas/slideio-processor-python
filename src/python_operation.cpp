@@ -459,7 +459,7 @@ private:
                     const Snapshot& s) const {
         const auto descriptor = std::find_if(s.descriptors.begin(), s.descriptors.end(),
                                              [&key](const sp::ParameterDescriptor& d) { return key == d.name(); });
-        if (descriptor == s.descriptors.end()) return;
+        if (descriptor == s.descriptors.end()) refuse("the stage parameter '" + key + "' is not declared");
         if (kind == Kind::Int || kind == Kind::Double) {
             double value = 0;
             int64_t integer = 0;

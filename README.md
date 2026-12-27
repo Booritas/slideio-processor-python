@@ -301,6 +301,9 @@ run.import_path("cells", "other-cells.geojson").import_path("regions", "other-re
 run.run()
 ```
 
+Paths are recorded as given; a relative path resolves against the working directory of the
+process that runs the stage.
+
 - **The file.** Its path is part of the declaration, so another path is a changed stage. A file
   changed under the same path does not make the stage stale: to re-import it, call
   `run_stage()` again, or `Workspace.mark_stale()` before a `SlideRun`.

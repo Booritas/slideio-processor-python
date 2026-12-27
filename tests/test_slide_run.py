@@ -285,7 +285,7 @@ def test_overlapping_run_of_one_object_refused(blob_slide, three_stage_json, tmp
         assert started.wait(60)
         with pytest.raises(InvalidArgumentError) as info:
             run.run()
-        assert str(info.value) == "SlideRun: a run of this object is already in progress"
+        assert str(info.value) == "SlideRun: a run of this object is in progress"
     finally:
         release.set()
         t.join()

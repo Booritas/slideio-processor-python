@@ -92,7 +92,8 @@ void bindRun(py::module_& m) {
         .def("run", &run, py::arg("progress"), py::arg("cancellation"))
         .def("import_path",
              [](sp::SlideRun& self, const std::string& stage, const std::string& path) {
+                 // The GIL stays held: importPath only copies the two strings.
                  self.importPath(stage.c_str(), path.c_str());
              },
-             py::arg("stage"), py::arg("path"), py::call_guard<py::gil_scoped_release>());
+             py::arg("stage"), py::arg("path"));
 }

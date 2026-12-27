@@ -74,7 +74,7 @@ class StageRunResult:
     The last three come from an import stage: objects_imported the objects the file gave,
     labels_registered the labels a Permissive import added to the vocabulary,
     features_skipped the GeoJSON features without a supported geometry or, for a label mask,
-    the truncated objects; 0 for a stage with a pipeline."""
+    the truncated objects; 0 for a stage with a pipeline. The counters are 0 before a run."""
 
     name: str
     rerun: bool
@@ -198,7 +198,8 @@ class Workspace:
         """The first polygon of a GeoJSON file (its first feature with a Polygon or MultiPolygon
         geometry; earlier features without one are skipped), as the rings PipelineSpec(polygon=...)
         takes: a list of (int64 array of shape (n, 2), hole) in level-0 pixels. InvalidArgumentError
-        when the file holds no polygon or is not GeoJSON; IoError when it cannot be read."""
+        when the file holds no polygon or is not GeoJSON; IoError when it cannot be read. Later
+        polygon features are ignored."""
         return _native._roi_from_geojson(_path(path, "the GeoJSON path"))
 
     @classmethod
@@ -273,17 +274,17 @@ class Workspace:
         stage becomes stale when one was stored. A read-only workspace raises IoError; a stage
         run or export of this object in progress raises InvalidArgumentError."""
         self._require_writable()
-        with self._mutation("clear the pixel size") as handle:
+        with self._exclusive("clear the pixel size") as handle:
             handle.clear_pixel_size()
 
     def describe(self) -> dict:
         """What the workspace holds and the state of its stages, as the library's one JSON object
-        parsed into a dict: summaryVersion, workspacePath, isReadOnly, slide, pixelSize, provenance,
-        layers, rasters, stages (each with status, isStale, outcome, counters and record),
-        vocabulary and measurementNames. Works on a read-only workspace and alongside a stage
-        another process or object runs; a stage run or export of this object in progress raises
-        InvalidArgumentError (the summary and a CSV export share a store snapshot)."""
-        with self._mutation("describe the workspace") as handle:
+        parsed into a dict: summaryVersion, workspacePath, isReadOnly, slide, pixelSize,
+        provenance, layers, rasters, stages (each with status, isStale, outcome, counters and
+        record), vocabulary and measurementNames. Works on a read-only workspace and alongside a
+        stage another process or object runs; a stage run or export of this object in progress
+        raises InvalidArgumentError (the summary and a CSV export share a store snapshot)."""
+        with self._exclusive("describe the workspace") as handle:
             text = handle.describe()
         return json.loads(text)
 
@@ -326,11 +327,13 @@ class Workspace:
             self._running = False
 
     @contextlib.contextmanager
-    def _mutation(self, what):
-        """Holds _state around one declare, drop, mark_stale or describe of the native
-        workspace, so that neither close() nor a long call starts meanwhile, and refuses it while a long
-        call of this object is in progress (decision 8: only queries run alongside one).
-        Validate the arguments before entering: _state is not reentrant."""
+    def _exclusive(self, what):
+        """Holds _state around one declare, drop, mark_stale, clear_pixel_size or describe of
+        the native workspace, so that neither close() nor a long call starts meanwhile, and
+        refuses it while a long call of this object is in progress (decision 8: only queries
+        run alongside one). It guards describe() too, which writes nothing: the summary and a
+        CSV export share a store snapshot. Validate the arguments before entering: _state is
+        not reentrant."""
         with self._state:
             if self._closed:
                 raise IoError("Workspace: the workspace is closed")
@@ -347,7 +350,7 @@ class Workspace:
 
     def _require_writable(self):
         """Raises IoError once the workspace is closed or when it is read-only, before the
-        arguments are validated; _mutation() checks closed again under _state."""
+        arguments are validated; _exclusive() checks closed again under _state."""
         self._handle()
         if self._read_only:
             raise IoError("Workspace: the workspace is read-only")
@@ -366,14 +369,14 @@ class Workspace:
         name = _name(name, "the layer name")
         if parent is not None:
             parent = _name(parent, "the parent name")
-        with self._mutation("declare a layer") as handle:
+        with self._exclusive("declare a layer") as handle:
             handle.declare_layer(name, parent)
 
     def declare_primitive_layer(self, name) -> None:
         """Declares a primitive layer, outside the semantic hierarchy."""
         self._require_writable()
         name = _name(name, "the layer name")
-        with self._mutation("declare a layer") as handle:
+        with self._exclusive("declare a layer") as handle:
             handle.declare_primitive_layer(name)
 
     def drop_layer(self, name) -> None:
@@ -381,7 +384,7 @@ class Workspace:
         from it stay; no stage becomes stale. Dropping a dropped layer does nothing."""
         self._require_writable()
         name = _name(name, "the layer name")
-        with self._mutation("drop a layer") as handle:
+        with self._exclusive("drop a layer") as handle:
             handle.drop_layer(name)
 
     @property
@@ -408,7 +411,7 @@ class Workspace:
             raise TypeError(f"Workspace: planes must be an int, got {planes!r}")
         if not 1 <= planes <= _MAX_PLANES:
             raise InvalidArgumentError(f"Workspace: planes must be from 1 to {_MAX_PLANES}, got {planes}")
-        with self._mutation("declare a raster") as handle:
+        with self._exclusive("declare a raster") as handle:
             handle.declare_raster(name, resolved.name, int(planes))
 
     @property
@@ -429,7 +432,7 @@ class Workspace:
         raster raises InvalidArgumentError naming it; a cycle or a stage depending on
         itself raises StageError."""
         self._require_writable()
-        with self._mutation("declare a stage") as handle:
+        with self._exclusive("declare a stage") as handle:
             row = _native._stage_info(handle, _declare(handle, definition))
         return _info(row)
 
@@ -438,7 +441,7 @@ class Workspace:
         downstream=True, only those other stages, not the stage itself."""
         self._require_writable()
         name = _name(name, "the stage name")
-        with self._mutation("mark a stage stale") as handle:
+        with self._exclusive("mark a stage stale") as handle:
             _native._mark_stale(handle, name, bool(downstream))
 
     def run_stage(self, name, *, progress: Optional[Callable[[str, float, int, int], None]] = None,

@@ -336,8 +336,8 @@ class ImportKind(enum.IntEnum):
 
 
 class ImportPolicy(enum.IntEnum):
-    """How an import treats a label the vocabulary lacks. STRICT: an unknown label fails the
-    stage; PERMISSIVE: registers it."""
+    """How an import treats a label the vocabulary lacks. STRICT: an unknown label refuses the
+    run, leaving the stage's status and objects as they were; PERMISSIVE: registers it."""
 
     STRICT = 0
     PERMISSIVE = 1
@@ -457,7 +457,8 @@ class StageDefinition:
     again, or Workspace.mark_stale() before a SlideRun. import_policy says what happens to a
     label the vocabulary lacks, and label_values maps pixel values of a label mask to labels
     (objects of other values stay unlabelled; an ObjectQuery's label finds the labelled ones,
-    whose ObjectRecord.label stays None). Both are ignored without imports_file."""
+    whose ObjectRecord.label stays None). Without imports_file, import_policy is ignored and a
+    non-empty label_values is refused."""
 
     name: str
     pipeline: Optional[PipelineSpec]
@@ -492,6 +493,8 @@ class StageDefinition:
         if not isinstance(self.import_policy, ImportPolicy):
             raise TypeError(f"StageDefinition: import_policy must be an ImportPolicy, got {self.import_policy!r}")
         put(self, "label_values", _label_values(self.label_values))
+        if self.label_values and self.imports_file is None:
+            raise InvalidArgumentError("StageDefinition: label_values is accepted only with imports_file")
         for field in ("reads_layers", "writes_layers", "annotates_layers", "depends_on"):
             put(self, field, _names(getattr(self, field), field))
         for field in ("writes_raster", "restrict_to_layer"):
@@ -536,7 +539,8 @@ class StageInfo:
     stage concerned); record is its stored configuration JSON. outcome is "" for a Complete or
     never-run stage, "cancelled" for a Cancelled one and the error text for a Failed one.
     counters is the library's stored JSON object: None when none is recorded (a stage that never
-    ran, or is running); {} after a failed or cancelled run."""
+    ran, or is running); {} after a failed or cancelled run. A store of format 1 or 2 opened
+    read-only gives "" and None for every stage."""
 
     name: str
     status: StageStatus
