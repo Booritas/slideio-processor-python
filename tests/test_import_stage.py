@@ -71,15 +71,17 @@ def test_rerun_replaces_the_imported_objects(cells_workspace, tmp_path):
     assert ws.count(layer="cells") == 3
 
 
-@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: the library validates imports before the discard")
-def test_strict_unknown_label_fails_naming_it(cells_workspace, tmp_path):
+def test_strict_unknown_label_is_refused_before_the_run(cells_workspace, tmp_path):
     ws = cells_workspace
     path = write_geojson(tmp_path / "cells.geojson", [square(10, 10, classification=_UNKNOWN)])
     ws.declare_stage(geojson_definition(path))
-    with pytest.raises(StageError, match=_UNKNOWN):
+    with pytest.raises(StageError, match="cannot run") as info:
         ws.run_stage("import")
-    assert ws.stage("import").status is StageStatus.FAILED
-    assert _UNKNOWN in ws.stage("import").outcome
+    assert _UNKNOWN in str(info.value)
+    stage = ws.stage("import")
+    assert stage.status is StageStatus.PENDING
+    assert stage.outcome == ""
+    assert stage.counters is None
     assert ws.count(layer="cells") == 0
 
 
@@ -105,18 +107,52 @@ def test_missing_file_is_refused_and_the_status_unchanged(cells_workspace, tmp_p
     assert ws.count(layer="cells") == 1
 
 
-@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: the library validates imports before the discard")
-def test_failed_reimport_discards_the_earlier_objects(cells_workspace, tmp_path):
+def test_failed_reimport_keeps_the_earlier_objects(cells_workspace, tmp_path):
     ws = cells_workspace
     path = write_geojson(tmp_path / "cells.geojson", [square(10, 10)])
     ws.declare_stage(geojson_definition(path))
     ws.run_stage("import")
     assert ws.count(layer="cells") == 1
+    counters = ws.stage("import").counters
     path.write_text('{"type": "FeatureCollection", "features": [', encoding="utf-8")
-    with pytest.raises(StageError, match="cells.geojson"):
+    with pytest.raises(StageError, match="cannot run") as info:
         ws.run_stage("import")
-    assert ws.stage("import").status is StageStatus.FAILED
+    assert "cells.geojson" in str(info.value)
+    assert ws.stage("import").status is StageStatus.COMPLETE
+    assert ws.stage("import").counters == counters
+    assert ws.count(layer="cells") == 1
+
+
+def test_strict_unknown_mask_label_is_refused_before_the_run(cells_workspace, tmp_path):
+    ws = cells_workspace
+    mask = numpy.zeros((600, 600), numpy.uint8)
+    mask[10:25, 10:30] = 7
+    path = write_label_mask(tmp_path / "mask.tif", mask)
+    ws.declare_stage(mask_definition(path, {7: _UNKNOWN}))
+    with pytest.raises(StageError, match="cannot run") as info:
+        ws.run_stage("import")
+    assert _UNKNOWN in str(info.value)
+    stage = ws.stage("import")
+    assert stage.status is StageStatus.PENDING
+    assert stage.outcome == ""
+    assert stage.counters is None
     assert ws.count(layer="cells") == 0
+
+
+def test_cancelled_before_the_run_changes_nothing(cells_workspace, tmp_path):
+    ws = cells_workspace
+    path = write_geojson(tmp_path / "cells.geojson", [square(10, 10)])
+    ws.declare_stage(geojson_definition(path))
+    ws.run_stage("import")
+    counters = ws.stage("import").counters
+    write_geojson(path, [square(10, 10), square(30, 30)])   # a re-run would import two
+    c = Cancellation()
+    c.cancel()
+    with pytest.raises(CancelledError):
+        ws.run_stage("import", cancellation=c)
+    assert ws.stage("import").status is StageStatus.COMPLETE
+    assert ws.stage("import").counters == counters
+    assert ws.count(layer="cells") == 1
 
 
 def test_cancelled_import_leaves_nothing_and_cancelled(blob_slide, tmp_path):

@@ -96,14 +96,17 @@ def test_run_stage_progress_raises(blob_slide, tmp_path):
         assert ws.stage("nuclei").status is not StageStatus.COMPLETE
 
 
-@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: a token cancelled before the run leaves the status unchanged")
-def test_run_stage_cancelled(blob_slide, tmp_path):
+def test_run_stage_cancelled_before_the_run_changes_nothing(blob_slide, tmp_path):
     c = Cancellation()
     c.cancel()
     with _nuclei(tmp_path / "ws", blob_slide) as ws:
         with pytest.raises(CancelledError):
             ws.run_stage("nuclei", cancellation=c)
-        assert ws.stage("nuclei").status is StageStatus.CANCELLED
+        info = ws.stage("nuclei")
+        assert info.status is StageStatus.PENDING
+        assert info.outcome == ""
+        assert info.counters is None
+        assert ws.count(layer="nuclei") == 0
 
 
 def test_bad_cancellation_refused(blob_slide, tmp_path):

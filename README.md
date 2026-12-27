@@ -236,7 +236,9 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   measurement names) as a dict; it works on a read-only workspace and alongside a run by
   another process.
 - **Statuses.** A stage is `StageStatus.CANCELLED` after a cancelled run, with
-  `StageInfo.outcome == "cancelled"`; a failed stage's `outcome` is its error text.
+  `StageInfo.outcome == "cancelled"`; a failed stage's `outcome` is its error text. A token
+  already cancelled when the run starts raises `CancelledError` and leaves the stage as it
+  was, for any stage kind.
   `StageInfo.counters` holds the counts of the last completed run. It is `None` for a stage
   that never ran or is running, and `{}` after a failed or cancelled run.
 - **Region of interest.** `Workspace.roi_from_geojson(path)` reads the first polygon of a
@@ -302,13 +304,16 @@ run.run()
 - **The file.** Its path is part of the declaration, so another path is a changed stage. A file
   changed under the same path does not make the stage stale: to re-import it, call
   `run_stage()` again, or `Workspace.mark_stale()` before a `SlideRun`.
-- **Failed imports.** The file is opened only when the stage runs. A file that cannot be opened,
-  or a label mask refused before the run (its type, channels or size), raises `StageError` and
-  leaves the stage's status and objects as they were. A file that fails during the import
-  (malformed GeoJSON, a label `STRICT` refuses) raises `StageError` and leaves the stage
-  `FAILED`; a re-run has by then discarded the earlier objects.
+- **Failed imports.** The file is opened only when the stage runs, and is checked before the
+  run touches the stage. A file that is missing, cannot be opened or parsed (malformed
+  GeoJSON), a label `STRICT` refuses, or a label mask of the wrong type, channels or size,
+  raises `StageError` before anything changes, so a re-run keeps the earlier objects and the
+  status. A cancellation at that point raises `CancelledError` with nothing changed. A failure
+  after that (a file changed between the check and the import, unreadable mask pixels) leaves
+  the stage `FAILED` with no objects.
 - **Labels.** `import_policy` says what happens to a label the vocabulary lacks:
-  `ImportPolicy.STRICT`, the default, fails the stage, and `PERMISSIVE` registers it.
+  `ImportPolicy.STRICT`, the default, refuses the run on a label the vocabulary lacks, and
+  `PERMISSIVE` registers it.
   `label_values` maps the pixel values of a label mask to labels, and is not accepted for
   GeoJSON. Objects of other values stay unlabelled. An `ObjectQuery`'s `label` finds the
   labelled ones, whose `ObjectRecord.label` stays `None`.

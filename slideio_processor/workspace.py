@@ -447,22 +447,24 @@ class Workspace:
         returns what it wrote. Its dependencies must be complete and current: the library
         refuses the run otherwise, with a StageError naming the dependency.
 
-        An import stage reads its file instead of running a pipeline. A file that cannot be
-        opened, or a label mask refused before the run (its type, channels or size), raises
-        StageError and leaves the stage's status and objects as they were. A file that fails
-        during the import (malformed GeoJSON, a label STRICT refuses) raises StageError and
-        leaves the stage StageStatus.FAILED; a re-run has by then discarded the earlier
+        An import stage reads its file instead of running a pipeline. Before anything changes, the
+        file is checked: a file that is missing, cannot be opened or parsed, a label STRICT
+        refuses, or a label mask of the wrong type, channels or size, raises StageError and leaves
+        the stage's status and objects as they were; a cancellation at that point raises
+        CancelledError with nothing changed. A failure after that (a file changed between the
+        check and the import, unreadable mask pixels) leaves the stage StageStatus.FAILED with no
         objects.
 
         progress(name, fraction, completed, total) is called from worker threads, as for
-        SlideRun.run: when it raises, the run is cancelled and its exception is raised,
-        with the CancelledError as its __context__. Ctrl-C cancels the run and raises
-        KeyboardInterrupt once the run has stopped; a cancelled run raises CancelledError
-        and leaves the stage StageStatus.CANCELLED, with outcome "cancelled". The library looks
-        at the cancellation before each tile and before each operation of a tile, so one that
-        arrives while the last operation of the last tiles runs is not seen, and the stage
-        completes. When a Python operation's __init__ or apply raises, the StageError names the
-        operation and has that exception as its __cause__.
+        SlideRun.run: when it raises, the run is cancelled and its exception is raised, with the
+        CancelledError as its __context__. Ctrl-C cancels the run and raises KeyboardInterrupt
+        once the run has stopped; a cancelled run raises CancelledError and leaves the stage
+        StageStatus.CANCELLED, with outcome "cancelled". A token already cancelled when the run
+        starts raises CancelledError and leaves the stage as it was, for any stage kind. The
+        library looks at the cancellation before each tile and before each operation of a tile, so
+        one that arrives while the last operation of the last tiles runs is not seen, and the
+        stage completes. When a Python operation's __init__ or apply raises, the StageError names
+        the operation and has that exception as its __cause__.
 
         A read-only workspace refuses with InvalidArgumentError, as does a second
         run_stage() of this object while one is in progress.
