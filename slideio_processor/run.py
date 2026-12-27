@@ -66,10 +66,12 @@ class StageResult:
     kept_whole_objects those left whole (their pieces absorbed into one, or the neck test
     refusing the split), oversize_objects the objects larger than maximumObjectSizePx, kept
     or left out as oversizeObjects says. Each is 0 for a stage without such an operation.
-    objects_imported counts the objects an import stage's file gave; 0 for a stage with a
-    pipeline and when ran is False. A file changed under the same path does not make an import
-    stage stale: to re-import it, call Workspace.run_stage() again, or Workspace.mark_stale()
-    before the run."""
+    objects_imported counts the objects an import stage's file gave; labels_registered the
+    labels a PERMISSIVE import added to the vocabulary (0 under STRICT); features_skipped the
+    GeoJSON features without a supported geometry or, for a label mask, the truncated objects.
+    All three are 0 for a stage with a pipeline and when ran is False. A file changed under the
+    same path does not make an import stage stale: to re-import it, call
+    Workspace.run_stage() again, or Workspace.mark_stale() before the run."""
 
     name: str
     ran: bool
@@ -80,6 +82,8 @@ class StageResult:
     kept_whole_objects: int
     oversize_objects: int
     objects_imported: int
+    labels_registered: int
+    features_skipped: int
 
 
 @dataclasses.dataclass(frozen=True)

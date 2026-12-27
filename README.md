@@ -321,7 +321,7 @@ run.run()
 - **Counts.** `objects_imported` counts the objects the file gave and `labels_registered` the
   labels a permissive import added. `features_skipped` counts the GeoJSON features without a
   supported geometry or, for a label mask, the truncated objects. `SlideRun`'s `StageResult`
-  reports `objects_imported`.
+  reports `objects_imported`, `labels_registered` and `features_skipped`.
 - **Other slides.** `PipelineFile.from_workspace` keeps the path the workspace records.
   `SlideRun.import_path(stage, path)` replaces it. The override persists for the life of the
   `SlideRun` object and cannot be removed; another call for the same stage replaces the path.

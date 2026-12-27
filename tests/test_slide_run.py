@@ -14,6 +14,7 @@ from slideio_processor import (
     CancelledError,
     ExportSpec,
     ImportKind,
+    ImportPolicy,
     InvalidArgumentError,
     Operation,
     Output,
@@ -23,7 +24,7 @@ from slideio_processor import (
     StageError,
     Workspace,
 )
-from support.imports import square, write_geojson
+from support.imports import point_feature, square, write_geojson
 from support.loaded_libraries import loaded_library_paths
 from support.pipelines import one_stage_pipeline
 
@@ -329,7 +330,8 @@ def test_run_slide_pixel_size_must_be_bool(blob_slide, three_stage_json, tmp_pat
 def test_stage_result_has_the_counts(blob_slide, three_stage_json, tmp_path):
     result = _run(blob_slide, tmp_path, three_stage_json).run()
     for stage in result.stages:
-        for field in ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects"):
+        for field in ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects",
+                      "objects_imported", "labels_registered", "features_skipped"):
             assert getattr(stage, field) == 0
             assert type(getattr(stage, field)) is int
 
@@ -364,6 +366,23 @@ def test_import_path_stays_for_every_later_run(blob_slide, tmp_path):
     # With the workspace moved away the next run imports again: the override, not the file's path.
     (tmp_path / "run_ws").rename(tmp_path / "run_ws_first")
     assert run.run().stages[0].objects_imported == 2
+
+
+def test_stage_result_reports_import_counters(blob_slide, tmp_path):
+    # Two points and one new label: the two counters differ, so a swap cannot pass.
+    path = write_geojson(tmp_path / "cells.geojson",
+                         [point_feature(), square(10, 10, classification="unseen class"), point_feature()])
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("cells")
+        ws.declare_stage(StageDefinition("import", None, writes_layers=("cells",),
+                                         imports_file=(ImportKind.GEOJSON, path),
+                                         import_policy=ImportPolicy.PERMISSIVE))
+        file = PipelineFile.from_workspace(ws)
+    run = SlideRun(file, blob_slide, tmp_path / "run_ws", tmp_path / "out")
+    stage = run.run().stages[0]
+    assert (stage.ran, stage.objects_imported, stage.labels_registered, stage.features_skipped) == (True, 1, 1, 2)
+    again = run.run().stages[0]
+    assert (again.ran, again.objects_imported, again.labels_registered, again.features_skipped) == (False, 0, 0, 0)
 
 
 @pytest.mark.parametrize("stage, path, error", [
