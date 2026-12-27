@@ -351,6 +351,21 @@ def test_import_path_overrides_the_file_for_one_run(blob_slide, tmp_path):
         assert json.loads(ws.stage("import").record)["import"]["path"] == str(second)
 
 
+def test_import_path_stays_for_every_later_run(blob_slide, tmp_path):
+    first = write_geojson(tmp_path / "first.geojson", [square(10, 10)])
+    second = write_geojson(tmp_path / "second.geojson", [square(10, 10), square(30, 30)])
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("cells")
+        ws.declare_stage(StageDefinition("import", None, writes_layers=("cells",),
+                                         imports_file=(ImportKind.GEOJSON, first)))
+        file = PipelineFile.from_workspace(ws)
+    run = SlideRun(file, blob_slide, tmp_path / "run_ws", tmp_path / "out").import_path("import", second)
+    assert run.run().stages[0].objects_imported == 2
+    # With the workspace moved away the next run imports again: the override, not the file's path.
+    (tmp_path / "run_ws").rename(tmp_path / "run_ws_first")
+    assert run.run().stages[0].objects_imported == 2
+
+
 @pytest.mark.parametrize("stage, path, error", [
     (3, "a", TypeError),
     ("", "a", InvalidArgumentError),
@@ -370,8 +385,9 @@ def test_import_path_of_a_stage_that_imports_nothing_is_refused_by_run(blob_slid
                                                                         stage, why):
     run = _run(blob_slide, tmp_path, three_stage_json)
     run.import_path(stage, tmp_path / "a.geojson")   # not checked here ...
-    with pytest.raises(StageError, match=f"'{stage}'.*{why}"):   # ... but by run()
-        run.run()
+    for _ in range(2):   # ... but by every later run(): the override cannot be removed
+        with pytest.raises(StageError, match=f"'{stage}'.*{why}"):
+            run.run()
     assert not (tmp_path / "ws").exists()
 
 

@@ -140,12 +140,17 @@ class SlideRun:
         self._requires = tuple(pipeline.requires)
 
     def import_path(self, stage, path) -> "SlideRun":
-        """Names the file an import stage reads in the next run, in place of the path the
-        pipeline file carries; a path that differs from the workspace's record makes the
-        stage and its dependents stale. stage is a stage name, path a str or os.PathLike.
-        Checked by run(): a stage the file lacks or that imports no file raises StageError
-        naming it, before anything is created. Refused while a run of this object is in
-        progress. Returns self."""
+        """Names the file an import stage reads, in place of the path the pipeline file
+        carries. stage is a stage name, path a str or os.PathLike.
+
+        The override stays in force for every later run of this SlideRun object and cannot
+        be removed; another call for the same stage replaces the path. A path that differs
+        from the workspace's record makes the stage and its dependents stale.
+
+        The stage name is checked by run(), not here: a stage the file lacks or that
+        imports no file makes every later run() of this object raise StageError naming it,
+        before anything is created. Refused while a run of this object is in progress.
+        Returns self."""
         if not _text(stage, "SlideRun: the stage name"):
             raise InvalidArgumentError(f"SlideRun: the stage name must not be empty, got {stage!r}")
         text = _path_string(path)
