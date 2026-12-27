@@ -455,10 +455,11 @@ class Workspace:
         SlideRun.run: when it raises, the run is cancelled and its exception is raised,
         with the CancelledError as its __context__. Ctrl-C cancels the run and raises
         KeyboardInterrupt once the run has stopped; a cancelled run raises CancelledError
-        and leaves the stage Failed. The library looks at the cancellation before each tile
-        and before each operation of a tile, so one that arrives while the last operation
-        of the last tiles runs is not seen, and the stage completes. When a Python operation's __init__ or apply
-        raises, the StageError names the operation and has that exception as its __cause__.
+        and leaves the stage StageStatus.CANCELLED, with outcome "cancelled". The library looks
+        at the cancellation before each tile and before each operation of a tile, so one that
+        arrives while the last operation of the last tiles runs is not seen, and the stage
+        completes. When a Python operation's __init__ or apply raises, the StageError names the
+        operation and has that exception as its __cause__.
 
         A read-only workspace refuses with InvalidArgumentError, as does a second
         run_stage() of this object while one is in progress.

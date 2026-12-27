@@ -85,16 +85,20 @@ class registers it, by `name`, for every `SlideRun` in the process.
 ```python
 import numpy
 from skimage.measure import label
-from slideio_processor import Operation, Output
+from slideio_processor import Operation, Output, Parameter
 
 
 class NucleiSegmenter(Operation):
     name = "myLab.nucleiSegmenter"
     version = "1.0"
+    description = "Labels the bright regions of a tile."
     output = Output.LABELS          # or Output.RASTER
     halo = 32                       # level pixels of context on all four sides
     max_concurrency = 1             # e.g. one model on one GPU
-    parameters = {"threshold": 0.5}
+    parameters = {
+        "threshold": Parameter(0.5, description="Foreground above this fraction of 255.",
+                               minimum=0.0, maximum=1.0),
+    }
 
     def __init__(self, parameters):  # once per stage, on the first tile
         super().__init__(parameters)
@@ -131,6 +135,10 @@ pipeline.require("mylab.models")          # the module that defines NucleiSegmen
   (`ImportError` or any other exception) gives an `InvalidArgumentError` naming it, chained to
   the original exception, before the workspace is touched. The command line adds nothing to
   `sys.path`: the modules must be installed or on `PYTHONPATH`.
+- **Describing operations.** `catalog()` lists every operation as the library describes it,
+  `describe(name)` one; the `parameters` member is a JSON Schema. A Python class contributes its
+  `description` and, per parameter, what its `Parameter` declares; a value outside a declared
+  range or not among the choices is refused before the run.
 - **Labels and halo.** With `Output.LABELS`, an object that touches a halo edge inside the level
   is dropped and counted in `truncated_objects`. Set `halo` at least as large as the largest
   object.
@@ -200,8 +208,8 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   `read_only` and `closed`; every other member raises `IoError`, and so does the next fetch of
   a result iterator that outlived it.
 - **One long call at a time.** `run_stage` and `export` are the long calls: one runs per
-  `Workspace` object at a time, and a second one, `close()`, or any declare, drop or
-  `mark_stale` of the object raises `InvalidArgumentError` meanwhile. Queries may run alongside
+  `Workspace` object at a time, and a second one, `close()`, `describe()`, or any declare, drop
+  or `mark_stale` of the object raises `InvalidArgumentError` meanwhile. Queries may run alongside
   from other threads. Ctrl-C cancels a long call and raises `KeyboardInterrupt` once it has
   stopped (a second Ctrl-C does not cut the wait short); a `Cancellation` raises
   `CancelledError`. A cancellation that arrives during a stage's last operation may let the
@@ -223,6 +231,17 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   run = SlideRun(PipelineFile.load("pipeline.json"), "slide.svs", "run-workspace", "out",
                  configuration=config)
   ```
+- **Summary.** `ws.describe()` returns the library's JSON summary (layers with counts and
+  writer stages, rasters, stages with status, outcome, counters and record, vocabulary,
+  measurement names) as a dict; it works on a read-only workspace and alongside a run by
+  another process.
+- **Statuses.** A stage is `StageStatus.CANCELLED` after a cancelled run, with
+  `StageInfo.outcome == "cancelled"`; a failed stage's `outcome` is its error text.
+  `StageInfo.counters` holds the counts of the last completed run. It is `None` for a stage
+  that never ran or is running, and `{}` after a failed or cancelled run.
+- **Region of interest.** `Workspace.roi_from_geojson(path)` reads the first polygon of a
+  GeoJSON file as the rings, in level-0 pixels, that `PipelineSpec` takes:
+  `PipelineSpec(polygon=Workspace.roi_from_geojson("roi.geojson"))`.
 - **Queries.** `count`, `objects` (records), `batches` (NumPy columns), `dataframe` and
   `summary` take an `ObjectQuery` or its fields as keywords. `at_least` and `at_most` name
   measurements without checking them: an unknown name matches nothing.
@@ -242,7 +261,63 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   exports carry whatever `slide_id` the caller passes (a path, if one is passed). A log file
   (`configure_logging(file=...)`), the Python log records and the export files therefore fall
   under the deployment's HIPAA Security Rule and GDPR controls for their storage and access.
-  Choose a `slide_id` that is not patient-identifying.
+  Choose a `slide_id` that is not patient-identifying. A pipeline file, a stage record,
+  `describe()` and import error messages carry the import file's path as given. A tool that
+  returns them to a user or to a language model should redact or relativise the paths first;
+  a mask or annotation file name often carries a case identifier.
+
+### Importing objects
+
+An import stage takes its objects from a file instead of running a pipeline: a GeoJSON
+feature collection, QuPath-shaped, or a label mask. Its `pipeline` is `None`, it writes one
+layer and it declares nothing else.
+
+```python
+from slideio_processor import (ImportKind, ImportPolicy, PipelineFile, SlideRun,
+                               StageDefinition, Workspace)
+
+with Workspace.create("import-workspace", "slide.svs") as ws:
+    ws.declare_layer("cells")
+    ws.declare_layer("regions")
+    ws.declare_stage(StageDefinition(
+        "cells", None, writes_layers=("cells",),
+        imports_file=(ImportKind.GEOJSON, "cells.geojson"),
+        import_policy=ImportPolicy.PERMISSIVE))     # register labels the vocabulary lacks
+    ws.declare_stage(StageDefinition(
+        "regions", None, writes_layers=("regions",),
+        imports_file=(ImportKind.LABEL_MASK, "regions.tif"),
+        label_values={1: "Tumor", 2: "Stroma"}))
+    for name in ("cells", "regions"):
+        result = ws.run_stage(name)
+        print(result.objects_imported, result.labels_registered, result.features_skipped)
+    pipeline = PipelineFile.from_workspace(ws)
+
+run = SlideRun(pipeline, "other.svs", "other-workspace", "other-out")
+run.import_path("cells", "other-cells.geojson").import_path("regions", "other-regions.tif")
+run.run()
+```
+
+- **The file.** Its path is part of the declaration, so another path is a changed stage. The
+  file is opened only when the stage runs; a missing or unreadable one raises `StageError`
+  naming it and leaves the stage's status and objects as they were.
+- **Labels.** `import_policy` says what happens to a label the vocabulary lacks:
+  `ImportPolicy.STRICT`, the default, fails the stage, and `PERMISSIVE` registers it.
+  `label_values` maps the pixel values of a label mask to labels, and is not accepted for
+  GeoJSON. Objects of other values stay unlabelled. An `ObjectQuery`'s `label` finds the
+  labelled ones, whose `ObjectRecord.label` stays `None`.
+- **Label masks.** The pixel values are object ids, 0 background, and the image's size must
+  match a pyramid level of the slide exactly. SlideIO must open it as a single-channel integer
+  raster of at most 32 bits. A greyscale TIFF written by Pillow with its defaults is refused,
+  because SlideIO reports zero channels for it; writing the TIFF `SamplesPerPixel` tag
+  (`tiffinfo={277: 1}`) makes it readable.
+- **Counts.** `objects_imported` counts the objects the file gave and `labels_registered` the
+  labels a permissive import added. `features_skipped` counts the GeoJSON features without a
+  supported geometry or, for a label mask, the truncated objects. `SlideRun`'s `StageResult`
+  reports `objects_imported`.
+- **Other slides.** `PipelineFile.from_workspace` keeps the path the workspace records.
+  `SlideRun.import_path(stage, path)` replaces it. The override persists for the life of the
+  `SlideRun` object and cannot be removed; another call for the same stage replaces the path.
+  A stage name the file lacks, or one that imports no file, makes `run()` raise `StageError`.
 
 ### Refining objects
 

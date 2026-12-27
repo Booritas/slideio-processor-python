@@ -79,6 +79,11 @@ records), `src/python_operation.cpp` (factory and stand-in operations), `src/pyt
   snapshot of the class's declarations). A stand-in takes the GIL only around `__init__`,
   `apply`, array conversions and recording an error; it waits on the construction mutex and on
   the `max_concurrency` semaphore with the GIL released (mutex before GIL, never the reverse).
+- Catalog: the snapshot's `parameters` holds, per key, `kind`, `default`, `description`,
+  `unit`, `minimum`, `maximum` and `choices` (`operation._parameter_snapshot`, from a
+  `Parameter` or a bare default). The factory answers `description`, `parameterCount` and
+  `parameterAt` from that snapshot (no Python). `catalog()` and `describe()` parse the
+  library's JSON.
 - Decision 4: one Python instance per stand-in, built on its first tile.
 - Decision 7: the cause is chained through a Python-side record list keyed by operation name
   (`_record_error`, `_take_errors`); `SlideRun.run` attaches the first record since its mark as
@@ -101,8 +106,10 @@ Code: `slideio_processor/workspace.py` (`Workspace`: create/open over a path or 
 the library's `writeExport`, the function `SlideRun`'s exports use), `src/progress.hpp/.cpp`
 (`PythonProgress`, `raiseKept`, shared by runs, stage runs and exports). Tests:
 `tests/test_configuration.py`, `test_logging.py`, `test_workspace.py`, `test_stages.py`,
-`test_run_stage.py`, `test_objects.py`, `test_scene_handle.py`, `test_workspace_export.py`;
-`tests/support/workspaces.py` and the `nuclei_workspace` fixture.
+`test_run_stage.py`, `test_objects.py`, `test_scene_handle.py`, `test_workspace_export.py`,
+`test_catalog.py`, `test_import_stage.py`; `tests/support/workspaces.py`,
+`tests/support/imports.py` (writes the GeoJSON files and label masks) and the
+`nuclei_workspace` fixture.
 
 - Object refinement (design `docs/superpowers/specs/2026-12-11-refine-objects-bindings-design.md`):
   a `reads_layers_as_raster` entry is `(layer name | ObjectQuery, LayerRasterContent)`; a query
@@ -118,6 +125,16 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   `tests/test_refine_objects.py`.
 - `StageInfo` carries `outcome` and `counters` (store v3); a cancelled run leaves
   `StageStatus.CANCELLED` with outcome `"cancelled"`.
+- Import stages: `StageDefinition(pipeline=None, imports_file=(ImportKind, path),
+  import_policy=ImportPolicy, label_values={value: label})`. `stages._declare` passes
+  `_declare_stage` no spec and four import arguments (`import_kind`, `import_path`,
+  `import_policy`, `label_values`). `StageRunResult` carries `objects_imported`,
+  `labels_registered` and `features_skipped`; `StageResult` carries `objects_imported` only.
+- `SlideRun.import_path(stage, path)` takes the run lock without blocking, so it is refused
+  during a run of the object. The override lasts for the life of the object; the stage name is
+  checked by `run()`.
+- `Workspace.roi_from_geojson(path)` (static) returns the rings `PipelineSpec(polygon=...)`
+  takes (`_roi_from_geojson` in `src/workspace.cpp`).
 - Names, not ids: every public call takes and returns layer, stage and raster names; the
   native layer resolves them and an unknown name raises `InvalidArgumentError` naming it.
 - GIL rule: every native call that reaches the store, the workspace, a cursor, a stage run or an
