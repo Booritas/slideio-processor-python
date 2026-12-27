@@ -73,8 +73,8 @@ class StageRunResult:
     or left out as oversizeObjects says. Each is 0 for a stage without such an operation.
     The last three come from an import stage: objects_imported the objects the file gave,
     labels_registered the labels a Permissive import added to the vocabulary,
-    features_skipped the GeoJSON features without a supported geometry; 0 for a stage with
-    a pipeline."""
+    features_skipped the GeoJSON features without a supported geometry or, for a label mask,
+    the truncated objects; 0 for a stage with a pipeline."""
 
     name: str
     rerun: bool
