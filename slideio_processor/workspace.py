@@ -66,11 +66,15 @@ class StageRunResult:
     """What one run_stage() did. rerun tells whether it replaced an earlier run (the stage
     was not Pending). truncated_objects counts dropped tile views, not distinct objects.
     dropped_pixels counts the foreground pixels a segment.watershed with
-    unreachedForeground "Drop" left out (analysis-level pixels). The other three come from
+    unreachedForeground "Drop" left out (analysis-level pixels). The next three come from
     segment.refine_objects: removed_objects the selected objects an action removed,
     kept_whole_objects those left whole (their pieces absorbed into one, or the neck test
     refusing the split), oversize_objects the objects larger than maximumObjectSizePx, kept
-    or left out as oversizeObjects says. Each is 0 for a stage without such an operation."""
+    or left out as oversizeObjects says. Each is 0 for a stage without such an operation.
+    The last three come from an import stage: objects_imported the objects the file gave,
+    labels_registered the labels a Permissive import added to the vocabulary,
+    features_skipped the GeoJSON features without a supported geometry; 0 for a stage with
+    a pipeline."""
 
     name: str
     rerun: bool
@@ -81,6 +85,9 @@ class StageRunResult:
     removed_objects: int
     kept_whole_objects: int
     oversize_objects: int
+    objects_imported: int
+    labels_registered: int
+    features_skipped: int
 
 
 def _name(value, what="the name"):
@@ -431,6 +438,10 @@ class Workspace:
         """Runs the stage named name to completion, re-running it when it ran before, and
         returns what it wrote. Its dependencies must be complete and current: the library
         refuses the run otherwise, with a StageError naming the dependency.
+
+        An import stage reads its file instead of running a pipeline; a missing or unreadable
+        file raises StageError naming it and leaves the stage's status and objects as they
+        were.
 
         progress(name, fraction, completed, total) is called from worker threads, as for
         SlideRun.run: when it raises, the run is cancelled and its exception is raised,

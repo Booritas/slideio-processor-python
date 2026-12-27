@@ -6,6 +6,7 @@ import enum
 import json
 import math
 import numbers
+import os
 import types
 from typing import List, Mapping, Optional, Tuple, Union
 
@@ -14,7 +15,7 @@ from ._loader import load_native
 from .errors import InvalidArgumentError
 from .objects import ObjectQuery
 from .operation import Operation, _python_operation_names
-from .pipeline_file import _text
+from .pipeline_file import _path_string, _text
 
 _native = load_native()
 
@@ -325,6 +326,23 @@ class LayerRasterContent(enum.IntEnum):
     OBJECT_ANCHOR = 2
 
 
+class ImportKind(enum.IntEnum):
+    """What the file of an import stage holds. GEOJSON: a GeoJSON feature collection,
+    QuPath-shaped; LABEL_MASK: an image whose pixel values are object ids, 0 background,
+    whose size matches a pyramid level exactly."""
+
+    GEOJSON = 0
+    LABEL_MASK = 1
+
+
+class ImportPolicy(enum.IntEnum):
+    """How an import treats a label the vocabulary lacks. STRICT: an unknown label fails the
+    stage; PERMISSIVE: registers it."""
+
+    STRICT = 0
+    PERMISSIVE = 1
+
+
 class StageStatus(enum.IntEnum):
     """A stage's status. CANCELLED: stopped by a cancellation; blocks dependents and re-runs
     like FAILED."""
@@ -369,6 +387,41 @@ def _mapping(value, what):
     return dict(value)
 
 
+def _import_file(value):
+    """imports_file as (ImportKind, str), checked; the file itself is not looked at."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise TypeError(f"StageDefinition: imports_file must be (ImportKind, path), got {value!r}")
+    kind, path = value
+    if not isinstance(kind, ImportKind):
+        raise TypeError(f"StageDefinition: the kind in imports_file must be an ImportKind, got {kind!r}")
+    if not isinstance(path, (str, os.PathLike)):
+        raise TypeError(f"StageDefinition: the path in imports_file must be a str or os.PathLike, got {path!r}")
+    try:
+        text = _path_string(path)
+    except (TypeError, InvalidArgumentError) as error:
+        raise type(error)(f"StageDefinition: imports_file: {error}") from None
+    if not text:
+        raise InvalidArgumentError(f"StageDefinition: the path in imports_file is empty, got {path!r}")
+    return kind, text
+
+
+def _label_values(value):
+    """label_values as a read-only int -> str mapping, ascending by pixel value."""
+    labels = {}
+    for pixel, label in _mapping(value, "label_values").items():
+        if isinstance(pixel, bool) or not isinstance(pixel, numbers.Integral):
+            raise TypeError(f"StageDefinition: a pixel value in label_values must be an int, got {pixel!r}")
+        if not _INT64_MIN <= int(pixel) <= _INT64_MAX:
+            raise InvalidArgumentError(
+                f"StageDefinition: a pixel value in label_values is out of the 64-bit range, got {pixel!r}")
+        if not isinstance(label, str):
+            raise TypeError(f"StageDefinition: label_values[{pixel!r}] must be a str, got {label!r}")
+        if not label:
+            raise InvalidArgumentError(f"StageDefinition: label_values[{pixel!r}] is empty, got {label!r}")
+        labels[int(pixel)] = _definition_name(label, f"label_values[{pixel!r}]")
+    return types.MappingProxyType(dict(sorted(labels.items())))
+
+
 def _raster_query(query, binding):
     """query, checked as a reads_layers_as_raster entry: it must name its layer, may neither
     limit nor include in-flight stages, and every measurement bound must be finite (the
@@ -394,10 +447,18 @@ class StageDefinition:
     binding name to (layer, LayerRasterContent), where layer is a layer name or an ObjectQuery
     whose layer is set: the binding then holds only the objects the query selects (limit and
     include_in_flight are refused). The workspace resolves every name when the stage is
-    declared."""
+    declared.
+
+    An import stage takes its objects from a file instead: pipeline is None and imports_file
+    is (ImportKind, path). It writes one layer and declares nothing else; declare_stage()
+    refuses the rest. The path is part of the declaration, so another path is a changed stage;
+    the file is opened only when the stage runs. import_policy says what happens to a label
+    the vocabulary lacks, and label_values maps pixel values of a label mask to labels
+    (objects of other values stay unlabelled; an ObjectQuery's label finds the labelled ones,
+    whose ObjectRecord.label stays None). Both are ignored without imports_file."""
 
     name: str
-    pipeline: PipelineSpec
+    pipeline: Optional[PipelineSpec]
     reads_layers: Tuple[str, ...] = ()
     writes_layers: Tuple[str, ...] = ()
     annotates_layers: Tuple[str, ...] = ()
@@ -406,16 +467,29 @@ class StageDefinition:
     reads_rasters: Mapping[str, str] = dataclasses.field(default_factory=dict)
     reads_layers_as_raster: Mapping[str, Tuple[Union[str, ObjectQuery], LayerRasterContent]] = dataclasses.field(default_factory=dict)
     restrict_to_layer: Optional[str] = None
+    imports_file: Optional[Tuple[ImportKind, str]] = None
+    import_policy: ImportPolicy = ImportPolicy.STRICT
+    label_values: Mapping[int, str] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self):
         put = object.__setattr__
         put(self, "name", _definition_name(self.name, "the stage name"))
         if not self.name:
             raise InvalidArgumentError("StageDefinition: the stage name is empty")
-        if not isinstance(self.pipeline, PipelineSpec):
-            raise TypeError(f"StageDefinition: pipeline must be a PipelineSpec, got {self.pipeline!r}")
-        # A copy: a later add() to the caller's spec must not change a frozen definition.
-        put(self, "pipeline", PipelineSpec.from_json(self.pipeline.to_json()))
+        if self.imports_file is not None:
+            if self.pipeline is not None:
+                raise InvalidArgumentError("StageDefinition: pipeline must be None when imports_file is set, "
+                                           f"got {self.pipeline!r}")
+            put(self, "imports_file", _import_file(self.imports_file))
+        elif not isinstance(self.pipeline, PipelineSpec):
+            raise TypeError("StageDefinition: pipeline must be a PipelineSpec, or None with imports_file set, "
+                            f"got {self.pipeline!r}")
+        else:
+            # A copy: a later add() to the caller's spec must not change a frozen definition.
+            put(self, "pipeline", PipelineSpec.from_json(self.pipeline.to_json()))
+        if not isinstance(self.import_policy, ImportPolicy):
+            raise TypeError(f"StageDefinition: import_policy must be an ImportPolicy, got {self.import_policy!r}")
+        put(self, "label_values", _label_values(self.label_values))
         for field in ("reads_layers", "writes_layers", "annotates_layers", "depends_on"):
             put(self, field, _names(getattr(self, field), field))
         for field in ("writes_raster", "restrict_to_layer"):
@@ -492,7 +566,13 @@ def _declare(handle, definition):
     """Declares definition in the native workspace handle and returns the stage's name."""
     if not isinstance(definition, StageDefinition):
         raise TypeError(f"Workspace: the stage must be a StageDefinition, got {definition!r}")
-    spec = definition.pipeline._native()
+    spec = import_kind = import_path = None
+    label_values = []
+    if definition.imports_file is None:
+        spec = definition.pipeline._native()
+    else:
+        import_kind, import_path = int(definition.imports_file[0]), definition.imports_file[1]
+        label_values = list(definition.label_values.items())
     return _native._declare_stage(
         handle, definition.name, spec,
         list(definition.reads_layers), list(definition.writes_layers), list(definition.annotates_layers),
@@ -501,4 +581,4 @@ def _declare(handle, definition):
         [(binding, layer.layer, int(content), layer._native()) if isinstance(layer, ObjectQuery)
          else (binding, layer, int(content), None)
          for binding, (layer, content) in definition.reads_layers_as_raster.items()],
-        definition.restrict_to_layer)
+        definition.restrict_to_layer, import_kind, import_path, int(definition.import_policy), label_values)

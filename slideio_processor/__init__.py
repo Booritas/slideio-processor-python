@@ -38,6 +38,8 @@ from .operation import (  # noqa: E402
 from .pipeline_file import ExportKind, ExportSpec, PipelineFile  # noqa: E402
 from .run import Cancellation, ExportResult, SlideRun, SlideRunResult, StageResult  # noqa: E402
 from .stages import (  # noqa: E402
+    ImportKind,
+    ImportPolicy,
     LayerRasterContent,
     PipelineSpec,
     RefineAction,
@@ -68,5 +70,6 @@ __all__ = [
     "Configuration", "LogLevel", "configure_logging",
     "Workspace", "Layer", "LayerKind", "Raster", "StageRunResult",
     "PipelineSpec", "RefineAction", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",
+    "ImportKind", "ImportPolicy",
     "ObjectQuery", "SpatialPredicate", "ObjectRecord", "ObjectBatch", "MeasurementSummary", "ResultSummary",
 ]

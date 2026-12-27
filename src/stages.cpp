@@ -79,6 +79,12 @@ struct DefinitionNames {
     std::vector<std::tuple<std::string, std::string, int32_t, std::optional<slideio_processor_python::QueryArgs>>>
         readsLayersAsRaster;
     std::optional<std::string> restrictToLayer;
+    // Set for an import stage, which has no pipeline; the policy and the label values count
+    // only then.
+    std::optional<int32_t> importKind;
+    std::optional<std::string> importPath;
+    int32_t importPolicy = 0;
+    std::vector<std::pair<int64_t, std::string>> labelValues;
 };
 
 sp::LayerRasterContent contentOf(int32_t value) {
@@ -89,10 +95,33 @@ sp::LayerRasterContent contentOf(int32_t value) {
     return static_cast<sp::LayerRasterContent>(value);
 }
 
-// Resolves every name and declares the stage; returns its name. Call with the GIL released.
-std::string declareStage(sp::Workspace& workspace, const DefinitionNames& names, const sp::PipelineSpec& spec) {
+sp::ImportKind importKindOf(int32_t value) {
+    if (value < static_cast<int32_t>(sp::ImportKind::GeoJson) ||
+        value > static_cast<int32_t>(sp::ImportKind::LabelMask)) {
+        refuse("the import kind " + std::to_string(value) + " is not an ImportKind");
+    }
+    return static_cast<sp::ImportKind>(value);
+}
+
+sp::ImportPolicy importPolicyOf(int32_t value) {
+    if (value < static_cast<int32_t>(sp::ImportPolicy::Strict) ||
+        value > static_cast<int32_t>(sp::ImportPolicy::Permissive)) {
+        refuse("the import policy " + std::to_string(value) + " is not an ImportPolicy");
+    }
+    return static_cast<sp::ImportPolicy>(value);
+}
+
+// Resolves every name and declares the stage; returns its name. spec is null for an import
+// stage. Call with the GIL released.
+std::string declareStage(sp::Workspace& workspace, const DefinitionNames& names, const sp::PipelineSpec* spec) {
     sp::StageDefinition definition(names.name.c_str());
-    definition.pipeline(spec);
+    if (spec != nullptr) definition.pipeline(*spec);
+    if (names.importKind) {
+        // The library refuses an empty path when the stage is declared.
+        definition.importsFile(importKindOf(*names.importKind), names.importPath.value_or("").c_str());
+        definition.importPolicy(importPolicyOf(names.importPolicy));
+        for (const auto& [value, label] : names.labelValues) definition.labelValue(value, label.c_str());
+    }
     for (const std::string& layer : names.readsLayers) definition.readsLayer(layerOf(workspace, layer));
     for (const std::string& layer : names.writesLayers) definition.writesLayer(layerOf(workspace, layer));
     for (const std::string& layer : names.annotatesLayers) definition.annotatesLayer(layerOf(workspace, layer));
@@ -192,12 +221,16 @@ struct StageRunRow {
     int64_t removedObjects = 0;
     int64_t keptWholeObjects = 0;
     int64_t oversizeObjects = 0;
+    int64_t objectsImported = 0;
+    int64_t labelsRegistered = 0;
+    int64_t featuresSkipped = 0;
 };
 
 // Runs a stage with the GIL released for the whole library run (the name lookup and the
 // runner's construction included: both read the workspace). Returns (name, rerun,
 // objects_written, edges_asserted, truncated_objects, dropped_pixels, removed_objects,
-// kept_whole_objects, oversize_objects).
+// kept_whole_objects, oversize_objects, objects_imported, labels_registered,
+// features_skipped).
 py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::object& progress,
                    sp::CancellationSource& source) {
     std::unique_ptr<PythonProgress> observer;
@@ -222,6 +255,9 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
             row.removedObjects = runner.removedObjects();
             row.keptWholeObjects = runner.keptWholeObjects();
             row.oversizeObjects = runner.oversizeObjects();
+            row.objectsImported = runner.objectsImported();
+            row.labelsRegistered = runner.labelsRegistered();
+            row.featuresSkipped = runner.featuresSkipped();
         } catch (...) {
             failure = std::current_exception();
         }
@@ -233,7 +269,8 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
     }
     if (failure) std::rethrow_exception(failure);
     return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects,
-                          row.droppedPixels, row.removedObjects, row.keptWholeObjects, row.oversizeObjects);
+                          row.droppedPixels, row.removedObjects, row.keptWholeObjects, row.oversizeObjects,
+                          row.objectsImported, row.labelsRegistered, row.featuresSkipped);
 }
 
 } // namespace
@@ -250,11 +287,13 @@ void bindStages(py::module_& m) {
 
     m.def(
         "_declare_stage",
-        [](sp::Workspace& workspace, const std::string& name, const sp::PipelineSpec& spec,
+        [](sp::Workspace& workspace, const std::string& name, const std::optional<sp::PipelineSpec>& spec,
            std::vector<std::string> readsLayers, std::vector<std::string> writesLayers,
            std::vector<std::string> annotatesLayers, std::vector<std::string> dependsOn,
            std::optional<std::string> writesRaster, std::vector<std::pair<std::string, std::string>> readsRasters,
-           const py::list& readsLayersAsRaster, std::optional<std::string> restrictToLayer) {
+           const py::list& readsLayersAsRaster, std::optional<std::string> restrictToLayer,
+           std::optional<int32_t> importKind, std::optional<std::string> importPath, int32_t importPolicy,
+           std::vector<std::pair<int64_t, std::string>> labelValues) {
             // The entries are read with the GIL held (a query's polygon comes from numpy
             // arrays); the library calls run without it.
             std::vector<std::tuple<std::string, std::string, int32_t, std::optional<slideio_processor_python::QueryArgs>>>
@@ -275,12 +314,17 @@ void bindStages(py::module_& m) {
                                         std::move(writesRaster),
                                         std::move(readsRasters),
                                         std::move(layerRasters),
-                                        std::move(restrictToLayer)};
-            return declareStage(workspace, names, spec);
+                                        std::move(restrictToLayer),
+                                        importKind,
+                                        std::move(importPath),
+                                        importPolicy,
+                                        std::move(labelValues)};
+            return declareStage(workspace, names, spec ? &*spec : nullptr);
         },
         py::arg("workspace"), py::arg("name"), py::arg("spec"), py::arg("reads_layers"), py::arg("writes_layers"),
         py::arg("annotates_layers"), py::arg("depends_on"), py::arg("writes_raster"), py::arg("reads_rasters"),
-        py::arg("reads_layers_as_raster"), py::arg("restrict_to_layer"));
+        py::arg("reads_layers_as_raster"), py::arg("restrict_to_layer"), py::arg("import_kind"),
+        py::arg("import_path"), py::arg("import_policy"), py::arg("label_values"));
 
     m.def("_stage_names", &stageNames, py::arg("workspace"), Release());
 

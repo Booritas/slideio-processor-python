@@ -561,7 +561,8 @@ def test_override_reaches_csv(blob_slide, tmp_path):
     assert um2 == pytest.approx([area * 0.0625 for area in pixel_areas])
 
 
-_COUNTS = ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects")
+_COUNTS = ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects",
+           "objects_imported", "labels_registered", "features_skipped")
 
 
 def test_counts_are_zero_without_refinement(nuclei_workspace):

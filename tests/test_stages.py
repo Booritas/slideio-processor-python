@@ -5,6 +5,8 @@ import types
 import numpy
 import pytest
 from slideio_processor import (
+    ImportKind,
+    ImportPolicy,
     InvalidArgumentError,
     IoError,
     LayerRasterContent,
@@ -509,3 +511,44 @@ def test_pending_stage_has_no_outcome_or_counters(blob_slide, tmp_path):
 def test_stage_status_has_cancelled():
     assert StageStatus.CANCELLED == 4
     assert [s.name for s in StageStatus] == ["PENDING", "RUNNING", "COMPLETE", "FAILED", "CANCELLED"]
+
+
+_IMPORT_CASES = {
+    "pipeline_and_import": (dict(pipeline=nuclei_spec(), imports_file=(ImportKind.GEOJSON, "a.geojson")), "imports_file"),
+    "neither": (dict(pipeline=None), "pipeline"),
+    "kind_not_enum": (dict(pipeline=None, imports_file=("GeoJson", "a.geojson")), "ImportKind"),
+    "path_not_str": (dict(pipeline=None, imports_file=(ImportKind.GEOJSON, 3)), "path"),
+    "empty_path": (dict(pipeline=None, imports_file=(ImportKind.GEOJSON, "")), "path"),
+    "policy_not_enum": (dict(pipeline=None, imports_file=(ImportKind.GEOJSON, "a"), import_policy="Strict"), "import_policy"),
+    "label_key_bool": (dict(pipeline=None, imports_file=(ImportKind.LABEL_MASK, "a"), label_values={True: "x"}), "label_values"),
+    "label_key_float": (dict(pipeline=None, imports_file=(ImportKind.LABEL_MASK, "a"), label_values={1.5: "x"}), "label_values"),
+    "label_key_huge": (dict(pipeline=None, imports_file=(ImportKind.LABEL_MASK, "a"), label_values={2**63: "x"}), "label_values"),
+    "label_empty": (dict(pipeline=None, imports_file=(ImportKind.LABEL_MASK, "a"), label_values={1: ""}), "label_values"),
+    "label_not_str": (dict(pipeline=None, imports_file=(ImportKind.LABEL_MASK, "a"), label_values={1: 2}), "label_values"),
+    "label_nul": (dict(pipeline=None, imports_file=(ImportKind.LABEL_MASK, "a"), label_values={1: "a\0b"}), "label_values"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_IMPORT_CASES))
+def test_import_definition_refused(case):
+    changes, named = _IMPORT_CASES[case]
+    with pytest.raises((TypeError, InvalidArgumentError), match="^StageDefinition: ") as info:
+        StageDefinition("import", writes_layers=("cells",), **changes)
+    assert named in str(info.value)
+
+
+def test_import_definition_normalises(tmp_path):
+    d = StageDefinition("import", None, writes_layers=("cells",),
+                        imports_file=(ImportKind.LABEL_MASK, tmp_path / "m.tif"), label_values={2: "b", 1: "a"})
+    assert d.pipeline is None
+    assert d.imports_file == (ImportKind.LABEL_MASK, str(tmp_path / "m.tif"))
+    assert d.import_policy is ImportPolicy.STRICT
+    assert list(d.label_values.items()) == [(1, "a"), (2, "b")]
+
+
+def test_geojson_import_with_label_values_refused_by_the_library(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("cells")
+        with pytest.raises(InvalidArgumentError):
+            ws.declare_stage(StageDefinition("import", None, writes_layers=("cells",),
+                                             imports_file=(ImportKind.GEOJSON, "a.geojson"), label_values={1: "a"}))
