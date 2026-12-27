@@ -1,3 +1,4 @@
+import dataclasses
 import subprocess
 import sys
 
@@ -7,6 +8,7 @@ from slideio_processor import (
     InvalidArgumentError,
     Operation,
     Output,
+    Parameter,
     PipelineFile,
     SlideRun,
     registered_operations,
@@ -69,6 +71,26 @@ _DECLARATION_CASES = {
     "complex_dtype": ({"output_dtype": "complex64"}, "output_dtype"),
     "zero_planes": ({"output_planes": 0}, "output_planes"),
     "no_apply": ({"apply": None}, "apply"),
+    "choice_default_not_a_choice": ({"parameters": {"m": Parameter("x", choices=("a", "b"))}}, "parameters"),
+    "choices_on_int": ({"parameters": {"m": Parameter(1, choices=("a",))}}, "parameters"),
+    "empty_choices": ({"parameters": {"m": Parameter("a", choices=())}}, "parameters"),
+    "range_on_str": ({"parameters": {"m": Parameter("a", minimum=0)}}, "parameters"),
+    "range_on_bool": ({"parameters": {"m": Parameter(True, maximum=1)}}, "parameters"),
+    "default_below_minimum": ({"parameters": {"m": Parameter(1, minimum=2)}}, "parameters"),
+    "minimum_above_maximum": ({"parameters": {"m": Parameter(5, minimum=6, maximum=4)}}, "parameters"),
+    "non_finite_bound": ({"parameters": {"m": Parameter(1.0, maximum=float("inf"))}}, "parameters"),
+    "nul_in_description": ({"parameters": {"m": Parameter(1, description="a\0b")}}, "parameters"),
+    "description_not_str": ({"description": 3}, "description"),
+    "choices_on_list": ({"parameters": {"m": Parameter([1.0], choices=("a",))}}, "'m'"),
+    "choices_as_str": ({"parameters": {"m": Parameter("a", choices="ab")}}, "'m'"),
+    "choice_not_str": ({"parameters": {"m": Parameter("a", choices=("a", 1))}}, "'m'"),
+    "range_on_list": ({"parameters": {"m": Parameter([1.0], minimum=0)}}, "'m'"),
+    "default_above_maximum": ({"parameters": {"m": Parameter(3.0, maximum=2)}}, "'m'"),
+    "bool_bound": ({"parameters": {"m": Parameter(1, minimum=False)}}, "'m'"),
+    "huge_bound": ({"parameters": {"m": Parameter(1, maximum=10**400)}}, "'m'"),
+    "non_finite_default": ({"parameters": {"m": float("inf")}}, "'m'"),
+    "unit_not_str": ({"parameters": {"m": Parameter(1, unit=2)}}, "'m'"),
+    "nul_in_class_description": ({"description": "a\0b"}, "description"),
 }
 
 
@@ -259,3 +281,61 @@ def test_stage_parameters_without_version_refused():
 
     with pytest.raises(InvalidArgumentError, match="version"):
         Base.stage_parameters()
+
+
+def test_stage_parameters_unwrap_parameter_defaults():
+    class P(Operation):
+        name = "test.declaration_parameter_defaults"
+        version = "1"
+        output = Output.RASTER
+        parameters = {"a": Parameter(2, minimum=0), "b": 3.0}
+
+        def apply(self, tile, context):
+            return _mean(tile)
+
+    assert P.stage_parameters(b=4.0) == {"a": 2, "b": 4.0, "version": "1"}
+
+
+def test_out_of_range_value_refused_before_run(blob_slide, tmp_path):
+    class R(Operation):
+        name = "test.declaration_out_of_range"
+        version = "1"
+        output = Output.RASTER
+        parameters = {"a": Parameter(2, minimum=0, maximum=5), "m": Parameter("x", choices=("x", "y"))}
+
+        def apply(self, tile, context):
+            return _mean(tile)
+
+    for index, (values, key) in enumerate((({"a": 6}, "a"), ({"a": -1}, "a"), ({"m": "z"}, "m"))):
+        run = _run(blob_slide, tmp_path, R.name, R.stage_parameters(**values), sub=f"case{index}")
+        with pytest.raises(InvalidArgumentError, match=f"'{key}'"):
+            run.run()
+    _run(blob_slide, tmp_path, R.name, R.stage_parameters(a=5, m="y"), sub="ok").run()
+
+
+def test_parameter_choices_list_becomes_a_tuple():
+    parameter = Parameter("a", choices=["a", "b"])
+    assert parameter.choices == ("a", "b")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        parameter.default = "b"
+
+
+def test_instance_receives_unwrapped_defaults(blob_slide, tmp_path):
+    seen = []
+
+    class U(Operation):
+        name = "test.declaration_instance_defaults"
+        version = "1"
+        output = Output.RASTER
+        parameters = {"a": Parameter(2, minimum=0), "x": Parameter(1.5, minimum=1, maximum=3), "b": "t"}
+
+        def __init__(self, parameters):
+            seen.append(parameters)
+
+        def apply(self, tile, context):
+            return _mean(tile)
+
+    _run(blob_slide, tmp_path, U.name, {"version": "1", "x": 3}).run()
+    assert seen and all(p == {"a": 2, "x": 3.0, "b": "t"} for p in seen)
+    with pytest.raises(InvalidArgumentError, match="'x' is out of its declared range"):
+        _run(blob_slide, tmp_path, U.name, {"version": "1", "x": 4}, "int_above").run()

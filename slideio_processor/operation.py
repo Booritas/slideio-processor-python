@@ -1,9 +1,12 @@
 """Python operations: a subclass of Operation that sets `name` registers in the library's
 operation catalog, and a pipeline file that names it runs it tile by tile."""
+import dataclasses
 import enum
 import json
+import math
 import sys
 import threading
+from typing import Optional, Tuple
 
 import numpy
 
@@ -48,12 +51,50 @@ class Output(enum.Enum):
     RASTER = "raster"
 
 
+@dataclasses.dataclass(frozen=True)
+class Parameter:
+    """A declared parameter with its default and what describe() says about it: a one-sentence
+    description, a unit ("px", "um"), a minimum and maximum (int or float defaults only,
+    inclusive) and choices (str defaults only: the accepted spellings, the default among them).
+    A bare default in `parameters` is the same as Parameter(default)."""
+
+    default: object
+    description: str = ""
+    unit: str = ""
+    minimum: Optional[float] = None
+    maximum: Optional[float] = None
+    choices: Optional[Tuple[str, ...]] = None
+
+    def __post_init__(self):
+        if isinstance(self.choices, list):
+            object.__setattr__(self, "choices", tuple(self.choices))
+
+
 def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_finite(number):
+    """False too for an int no double holds."""
+    try:
+        return math.isfinite(number)
+    except OverflowError:
+        return False
+
+
+def _is_text(value):
+    """True for a str the library can hold: valid Unicode without NUL."""
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _parameter_kind(value):
@@ -65,10 +106,70 @@ def _parameter_kind(value):
     if isinstance(value, float):
         return "double"
     if isinstance(value, str):
-        return "string" if "\0" not in value else None
+        return "string" if _is_text(value) else None
     if isinstance(value, (list, tuple)) and all(_is_number(v) for v in value):
         return "doubleArray"
     return None
+
+
+def _parameter_snapshot(key, value, refuse):
+    """Validates one entry of a class's `parameters`, a Parameter or a bare default, and
+    returns what the native factory keeps of it. `refuse(text)` raises."""
+    parameter = value if isinstance(value, Parameter) else Parameter(value)
+    default = parameter.default
+    kind = _parameter_kind(default)
+    if kind is None:
+        refuse(f"parameters: the default of {key!r} must be a bool, int, float, str or a list of numbers, "
+               f"got {type(default).__name__}")
+    if kind == "double" and not _is_finite(default):
+        refuse(f"parameters: the default of {key!r} must be finite, got {default!r}")
+    if kind == "doubleArray" and not all(_is_finite(v) for v in default):
+        refuse(f"parameters: the default of {key!r} must hold finite numbers only, got {default!r}")
+
+    for attribute in ("description", "unit"):
+        text = getattr(parameter, attribute)
+        if not _is_text(text):
+            refuse(f"parameters: the {attribute} of {key!r} must be a str without NUL, got {text!r}")
+
+    choices = parameter.choices
+    if choices is not None:
+        if kind != "string":
+            refuse(f"parameters: {key!r} takes no choices: its default is not a str")
+        if not isinstance(choices, tuple) or not choices or not all(_is_text(c) for c in choices):
+            refuse(f"parameters: the choices of {key!r} must be a non-empty tuple or list of str without NUL, "
+                   f"got {choices!r}")
+        if default not in choices:
+            refuse(f"parameters: the default of {key!r} must be one of its choices {choices!r}, got {default!r}")
+
+    minimum, maximum = parameter.minimum, parameter.maximum
+    for attribute, bound in (("minimum", minimum), ("maximum", maximum)):
+        if bound is None:
+            continue
+        if kind not in ("int", "double"):
+            refuse(f"parameters: {key!r} takes no {attribute}: its default is not an int or float")
+        if not _is_number(bound) or not _is_finite(bound):
+            refuse(f"parameters: the {attribute} of {key!r} must be a finite int or float, got {bound!r}")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        refuse(f"parameters: the minimum of {key!r} is above its maximum: {minimum!r} > {maximum!r}")
+    if minimum is not None and default < minimum:
+        refuse(f"parameters: the default of {key!r} is below its minimum: {default!r} < {minimum!r}")
+    if maximum is not None and default > maximum:
+        refuse(f"parameters: the default of {key!r} is above its maximum: {default!r} > {maximum!r}")
+
+    return {
+        "kind": kind,
+        "default": [float(v) for v in default] if kind == "doubleArray" else default,
+        "description": parameter.description,
+        "unit": parameter.unit,
+        "minimum": minimum,
+        "maximum": maximum,
+        "choices": None if choices is None else list(choices),
+    }
+
+
+def _defaults(cls):
+    """The declared default of each parameter of `cls`, as a new dict."""
+    return {key: value.default if isinstance(value, Parameter) else value for key, value in cls.parameters.items()}
 
 
 def _origin(cls):
@@ -110,6 +211,8 @@ def _snapshot(cls):
     output = getattr(cls, "output", None)
     if not isinstance(output, Output):
         refuse(f"output must be an Output (Output.LABELS or Output.RASTER), got {output!r}")
+    if not _is_text(cls.description):
+        refuse(f"description must be a str without NUL, got {cls.description!r}")
     halo = integer("halo", 0, _INT32_MAX)
     if not isinstance(cls.deterministic, bool):
         refuse(f"deterministic must be a bool, got {cls.deterministic!r}")
@@ -121,17 +224,13 @@ def _snapshot(cls):
     parameters = cls.parameters
     if not isinstance(parameters, dict):
         refuse(f"parameters must be a dict, got {type(parameters).__name__}")
-    kinds = {}
+    declared = {}
     for key, value in parameters.items():
         if not isinstance(key, str) or not key or "\0" in key:
             refuse(f"parameters: the key {key!r} must be a non-empty str without NUL")
         if key in _RESERVED:
             refuse(f"parameters: the key {key!r} is reserved")
-        kind = _parameter_kind(value)
-        if kind is None:
-            refuse(f"parameters: the default of {key!r} must be a bool, int, float, str or a list of numbers, "
-                   f"got {type(value).__name__}")
-        kinds[key] = kind
+        declared[key] = _parameter_snapshot(key, value, refuse)
 
     output_type, output_planes = "Int32", 1
     if output is Output.RASTER:
@@ -153,11 +252,12 @@ def _snapshot(cls):
     return {
         "name": name,
         "version": version,
+        "description": cls.description,
         "output": output.value,
         "halo": halo,
         "deterministic": cls.deterministic,
         "max_concurrency": max_concurrency or 0,
-        "parameter_kinds": kinds,
+        "parameters": declared,
         "output_type": output_type,
         "output_planes": output_planes,
         "working_set_bytes_per_pixel": working_set,
@@ -173,10 +273,13 @@ class Operation:
     again under the same name replaces the earlier one. Class attributes:
 
     name, version (non-empty str), output (Output): required.
+    description (str, ""): what the operation does, in one sentence; describe() returns it.
     halo (int >= 0, 0): level pixels added on each side of the tile.
     deterministic (bool, True).
     max_concurrency (None or int >= 1, None): concurrent apply calls across the process.
-    parameters (dict, {}): each key's default, a bool, int, float, str or list of numbers.
+    parameters (dict, {}): each key's default, a bool, int, float, str or list of numbers,
+        or a Parameter, which adds a description, a unit, a range or choices to the default.
+        A stage value out of the range or not among the choices is refused before the run.
     output_dtype ("float32") and output_planes (1): the raster apply returns (RASTER only).
     working_set_bytes_per_pixel (int >= 0, 32): working memory per level pixel.
 
@@ -184,6 +287,7 @@ class Operation:
     its parameters; stage_parameters() builds them.
     """
 
+    description = ""
     halo = 0
     deterministic = True
     max_concurrency = None
@@ -227,7 +331,7 @@ class Operation:
         if not isinstance(version, str) or not version:
             raise InvalidArgumentError(f"operation {getattr(cls, 'name', None)!r}: class {cls.__qualname__} "
                                        f"has no version")
-        result = dict(cls.parameters)
+        result = _defaults(cls)
         result.update(values)
         result["version"] = version
         return result
@@ -298,6 +402,6 @@ def _take_errors(name, since):
 def _instantiate(cls, values):
     """Builds the instance a stand-in uses: the declared defaults updated with the
     stage's values (without "version")."""
-    parameters = dict(cls.parameters)
+    parameters = _defaults(cls)
     parameters.update(values)
     return cls(parameters)

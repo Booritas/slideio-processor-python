@@ -1,7 +1,16 @@
 import json
 
+import numpy
 import pytest
-from slideio_processor import InvalidArgumentError, catalog, describe, registered_operations
+from slideio_processor import (
+    InvalidArgumentError,
+    Operation,
+    Output,
+    Parameter,
+    catalog,
+    describe,
+    registered_operations,
+)
 
 _KEYS = ["name", "description", "arity", "supportedTypes", "requiresUniformTypes", "halo", "producesObjects",
          "isDeterministic", "origin", "correctnessReference", "complexityNote", "outputPlaneCount", "figuresFor",
@@ -43,3 +52,64 @@ def test_describe_unknown_name_refused():
 def test_describe_is_plain_json():
     text = json.dumps(describe("pixel.threshold_fixed"))
     assert json.loads(text) == describe("pixel.threshold_fixed")
+
+
+def test_python_operation_describes_its_declarations():
+    class Described(Operation):
+        name = "test.catalog_described"
+        version = "2"
+        output = Output.RASTER
+        description = "Scales a plane."
+        parameters = {
+            "scale": Parameter(1.5, description="Multiplier.", unit="", minimum=0.0, maximum=10.0),
+            "offset": 2,
+            "mode": Parameter("Add", choices=("Add", "Multiply"), description="How scale applies."),
+            "flag": True,
+            "weights": Parameter([1.0, 2.0], description="Per plane."),
+            "label": "x",
+        }
+
+        def apply(self, tile, context):
+            return tile.mean(axis=2, dtype=numpy.float32)
+
+    entry = describe(Described.name)
+    assert entry["description"] == "Scales a plane."
+    assert entry["origin"].startswith(__name__ + ":")
+    assert entry["producesObjects"] is False
+    properties = entry["parameters"]["properties"]
+    assert list(properties) == ["scale", "offset", "mode", "flag", "weights", "label"]
+    assert properties["scale"] == {"type": "number", "default": 1.5, "minimum": 0, "maximum": 10,
+                                   "description": "Multiplier."}
+    assert properties["offset"] == {"type": "integer", "default": 2}
+    assert properties["mode"] == {"type": "string", "enum": ["Add", "Multiply"], "default": "Add",
+                                  "description": "How scale applies."}
+    assert properties["flag"] == {"type": "boolean", "default": True}
+    assert properties["weights"] == {"type": "array", "items": {"type": "number"}, "default": [1.0, 2.0],
+                                     "description": "Per plane."}
+    assert properties["label"] == {"type": "string", "default": "x"}
+    assert entry["parameters"]["required"] == []
+
+
+def test_labels_operation_describes_target_layer():
+    class Labels(Operation):
+        name = "test.catalog_labels"
+        version = "1"
+        output = Output.LABELS
+
+        def apply(self, tile, context):
+            return numpy.zeros(tile.shape[:2], numpy.int32)
+
+    properties = describe(Labels.name)["parameters"]["properties"]
+    assert list(properties) == ["targetLayer"]
+    assert properties["targetLayer"] == {"type": "string", "x-kind": "layerBinding", "default": ""}
+
+
+def test_redefinition_changes_the_description():
+    body = {"name": "test.catalog_redefined", "version": "1", "output": Output.RASTER,
+            "apply": lambda self, tile, context: tile.mean(axis=2, dtype=numpy.float32)}
+    type("First", (Operation,), dict(body, description="first"))
+    assert describe("test.catalog_redefined")["description"] == "first"
+    type("Second", (Operation,), dict(body, description="second", parameters={"k": 1}))
+    entry = describe("test.catalog_redefined")
+    assert entry["description"] == "second"
+    assert list(entry["parameters"]["properties"]) == ["k"]

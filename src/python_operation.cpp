@@ -18,7 +18,9 @@
 #include <slideio/processor/pipeline/operation.hpp>
 #include <slideio/processor/pipeline/operation_catalog.hpp>
 #include <slideio/processor/pipeline/operation_parameters.hpp>
+#include <slideio/processor/pipeline/parameter_descriptor.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -40,12 +42,15 @@ enum class Kind { Bool, Int, Double, String, DoubleArray };
 struct Snapshot {
     PyObject* cls = nullptr; // a strong reference, never released (decision 9)
     std::string version;
+    std::string description;
     std::string origin;
     bool labels = false;
     int32_t halo = 0;
     bool deterministic = true;
     int32_t maxConcurrency = 0; // 0: unlimited
     std::map<std::string, Kind> kinds;
+    // One per declared key, in the class's order; a LABELS class adds "targetLayer" last.
+    std::vector<sp::ParameterDescriptor> descriptors;
     sp::DataType outputType = sp::DataType::Float32;
     int32_t outputPlanes = 1;
     int64_t workingSetBytesPerPixel = 0;
@@ -353,7 +358,8 @@ public:
 
     void replace(SnapshotPtr snapshot) {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Every snapshot is kept, so a pointer origin() returned stays valid.
+        // Every snapshot is kept, so what origin(), description() and parameterAt() returned
+        // stays valid.
         history_.push_back(snapshot);
         current_ = std::move(snapshot);
     }
@@ -390,6 +396,15 @@ public:
     bool isDeterministic() const override { return snapshot()->deterministic; }
     const char* origin() const override { return snapshot()->origin.c_str(); }
     int32_t outputPlaneCount(int32_t) const override { return snapshot()->outputPlanes; }
+    const char* description() const override { return snapshot()->description.c_str(); }
+    int32_t parameterCount() const override { return static_cast<int32_t>(snapshot()->descriptors.size()); }
+    const sp::ParameterDescriptor& parameterAt(int32_t index) const override {
+        const SnapshotPtr s = snapshot();
+        if (index < 0 || index >= static_cast<int32_t>(s->descriptors.size())) {
+            refuse("parameterAt: index out of range");
+        }
+        return s->descriptors[static_cast<size_t>(index)];
+    }
 
 private:
     sp::OperationPtr standIn(SnapshotPtr s, const sp::OperationParameters& parameters) const {
@@ -428,8 +443,33 @@ private:
             if (kind != declared->second && !(declared->second == Kind::Double && kind == Kind::Int)) {
                 refuse("the stage parameter '" + key + "' must be " + kindName(declared->second));
             }
+            checkValue(parameters, key, kind, s);
         }
         if (!hasVersion) refuse("the stage parameters carry no 'version'; the class has version '" + s.version + "'");
+    }
+
+    // Refuses a value of a declared key, of an accepted kind, outside its range or choices.
+    void checkValue(const sp::OperationParameters& parameters, const std::string& key, Kind kind,
+                    const Snapshot& s) const {
+        const auto descriptor = std::find_if(s.descriptors.begin(), s.descriptors.end(),
+                                             [&key](const sp::ParameterDescriptor& d) { return key == d.name(); });
+        if (descriptor == s.descriptors.end()) return;
+        if (kind == Kind::Int || kind == Kind::Double) {
+            double value = 0;
+            int64_t integer = 0;
+            if (parameters.getInt(key.c_str(), integer)) value = static_cast<double>(integer);
+            else parameters.getDouble(key.c_str(), value);
+            if ((descriptor->hasMinimum() && value < descriptor->minimum()) ||
+                (descriptor->hasMaximum() && value > descriptor->maximum())) {
+                refuse("the stage parameter '" + key + "' is out of its declared range");
+            }
+        } else if (descriptor->type() == sp::ParameterType::Enum) {
+            const std::string value = parameters.getString(key.c_str(), "");
+            for (int32_t i = 0; i < descriptor->enumCount(); ++i) {
+                if (value == descriptor->enumAt(i)) return;
+            }
+            refuse("the stage parameter '" + key + "' is not one of its choices");
+        }
     }
 
     const std::string name_;
@@ -447,16 +487,57 @@ std::map<std::string, std::shared_ptr<PythonOperationFactory>>& registry() {
     return *factories;
 }
 
+// The library's declaration of one parameter, from its entry in the snapshot dict, which
+// Python validated under the builders' own rules. Call with the GIL held.
+sp::ParameterDescriptor toDescriptor(const std::string& key, Kind kind, const py::dict& d) {
+    const auto withDefault = [&]() {
+        const py::object value = d["default"];
+        switch (kind) {
+        case Kind::Bool: return sp::ParameterDescriptor::boolean(key.c_str()).defaultBool(value.cast<bool>());
+        case Kind::Int: return sp::ParameterDescriptor::integer(key.c_str()).defaultInt(value.cast<int64_t>());
+        case Kind::Double: return sp::ParameterDescriptor::real(key.c_str()).defaultReal(value.cast<double>());
+        case Kind::DoubleArray: {
+            const auto values = value.cast<std::vector<double>>();
+            return sp::ParameterDescriptor::realArray(key.c_str())
+                .defaultRealArray(values.data(), static_cast<int32_t>(values.size()));
+        }
+        case Kind::String: break;
+        }
+        const std::string text = value.cast<std::string>();
+        if (d["choices"].is_none()) return sp::ParameterDescriptor::text(key.c_str()).defaultText(text.c_str());
+        const auto choices = d["choices"].cast<std::vector<std::string>>();
+        std::vector<const char*> spellings;
+        for (const std::string& choice : choices) spellings.push_back(choice.c_str());
+        return sp::ParameterDescriptor::enumeration(key.c_str(), spellings.data(),
+                                                    static_cast<int32_t>(spellings.size()))
+            .defaultText(text.c_str());
+    };
+    sp::ParameterDescriptor descriptor = withDefault();
+    descriptor.description(d["description"].cast<std::string>().c_str());
+    descriptor.unit(d["unit"].cast<std::string>().c_str());
+    if (!d["minimum"].is_none()) descriptor.minimum(d["minimum"].cast<double>());
+    if (!d["maximum"].is_none()) descriptor.maximum(d["maximum"].cast<double>());
+    return descriptor;
+}
+
 SnapshotPtr toSnapshot(const py::handle& cls, const py::dict& d) {
     auto s = std::make_shared<Snapshot>();
     s->version = d["version"].cast<std::string>();
+    s->description = d["description"].cast<std::string>();
     s->origin = d["origin"].cast<std::string>();
     s->labels = d["output"].cast<std::string>() == "labels";
     s->halo = d["halo"].cast<int32_t>();
     s->deterministic = d["deterministic"].cast<bool>();
     s->maxConcurrency = d["max_concurrency"].cast<int32_t>();
-    for (const auto& item : d["parameter_kinds"].cast<py::dict>()) {
-        s->kinds[item.first.cast<std::string>()] = kindNames().at(item.second.cast<std::string>());
+    for (const auto& item : d["parameters"].cast<py::dict>()) {
+        const std::string key = item.first.cast<std::string>();
+        const py::dict declared = item.second.cast<py::dict>();
+        const Kind kind = kindNames().at(declared["kind"].cast<std::string>());
+        s->kinds[key] = kind;
+        s->descriptors.push_back(toDescriptor(key, kind, declared));
+    }
+    if (s->labels) {
+        s->descriptors.push_back(sp::ParameterDescriptor::layerBinding("targetLayer").defaultText(""));
     }
     s->outputType = dataTypeNamed(d["output_type"].cast<std::string>());
     s->outputPlanes = d["output_planes"].cast<int32_t>();
