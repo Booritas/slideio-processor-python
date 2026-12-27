@@ -26,7 +26,7 @@ from .objects import (  # noqa: E402
     ResultSummary,
     SpatialPredicate,
 )
-from .operation import Operation, Output, TileContext, registered_operations  # noqa: E402
+from .operation import Operation, Output, TileContext, catalog, describe, registered_operations  # noqa: E402
 from .pipeline_file import ExportKind, ExportSpec, PipelineFile  # noqa: E402
 from .run import Cancellation, ExportResult, SlideRun, SlideRunResult, StageResult  # noqa: E402
 from .stages import (  # noqa: E402
@@ -56,7 +56,7 @@ __all__ = [
     "IoError", "InternalError",
     "ExportKind", "ExportSpec", "PipelineFile",
     "Cancellation", "ExportResult", "SlideRun", "SlideRunResult", "StageResult",
-    "Operation", "Output", "TileContext", "registered_operations",
+    "Operation", "Output", "TileContext", "registered_operations", "catalog", "describe",
     "Configuration", "LogLevel", "configure_logging",
     "Workspace", "Layer", "LayerKind", "Raster", "StageRunResult",
     "PipelineSpec", "RefineAction", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",

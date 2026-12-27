@@ -12,6 +12,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -33,6 +34,12 @@ bool enterPython() noexcept;
 void leavePython() noexcept;
 /// The atexit handler; called with the GIL held.
 void closePython();
+
+/// The whole of a library text. `write` has the library's contract: it fills the buffer it is
+/// given, or only measures when the buffer is null, and returns the text's length without the
+/// terminator, a value not below the capacity meaning truncation. It is queried for the length,
+/// then filled, again for as long as the text has grown in between. Needs no GIL.
+std::string readLibraryText(const std::function<int32_t(char*, int32_t)>& write);
 
 /// Holds the GIL for a stand-in; throws std::runtime_error naming the operation when the
 /// interpreter is exiting.

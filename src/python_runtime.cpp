@@ -93,6 +93,19 @@ void closePython() {
     gate.left.wait(lock, [&gate] { return gate.inPython.load() == 0; });
 }
 
+std::string readLibraryText(const std::function<int32_t(char*, int32_t)>& write) {
+    int32_t length = write(nullptr, 0);
+    for (;;) {
+        std::string text(static_cast<size_t>(length) + 1, '\0');
+        const int32_t capacity = length + 1;
+        length = write(text.data(), capacity);
+        if (length < capacity) {
+            text.resize(static_cast<size_t>(length));
+            return text;
+        }
+    }
+}
+
 PythonScope::PythonScope(const std::string& name) {
     if (!enterPython()) throw std::runtime_error("operation '" + name + "': the Python interpreter is exiting");
     gil_.emplace();

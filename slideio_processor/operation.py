@@ -1,6 +1,7 @@
 """Python operations: a subclass of Operation that sets `name` registers in the library's
 operation catalog, and a pipeline file that names it runs it tile by tile."""
 import enum
+import json
 import sys
 import threading
 
@@ -8,6 +9,7 @@ import numpy
 
 from ._loader import load_native
 from .errors import InvalidArgumentError
+from .pipeline_file import _text
 
 _native = load_native()
 
@@ -239,6 +241,23 @@ _python_operation_names = set()
 def registered_operations():
     """The names in the library's operation catalog, built-in and Python, in its order."""
     return list(_native._catalog_names())
+
+
+def catalog() -> list:
+    """Every operation in the library's catalog, built-in and Python, as the library describes
+    it: a list of dicts in registered_operations() order, each with the keys name, description,
+    arity, supportedTypes, requiresUniformTypes, halo, producesObjects, isDeterministic, origin,
+    correctnessReference, complexityNote, outputPlaneCount, figuresFor and parameters (a JSON
+    Schema of the parameter object). Read from the library on every call."""
+    return json.loads(_native._describe_all())
+
+
+def describe(name) -> dict:
+    """The catalog() entry of one operation; InvalidArgumentError names an unknown name."""
+    _text(name, "an operation name")
+    if not name:
+        raise InvalidArgumentError(f"an operation name must not be empty: {name!r}")
+    return json.loads(_native._describe(name))
 
 
 # Exceptions __init__ or apply raised, as (sequence number, operation name, exception),
