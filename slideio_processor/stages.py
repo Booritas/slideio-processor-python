@@ -328,8 +328,8 @@ class LayerRasterContent(enum.IntEnum):
 
 class ImportKind(enum.IntEnum):
     """What the file of an import stage holds. GEOJSON: a GeoJSON feature collection,
-    QuPath-shaped; LABEL_MASK: an image in which 0 is background and each connected region of
-    one other value becomes an object, whose size matches a pyramid level exactly."""
+    QuPath-shaped; LABEL_MASK: an image whose size matches a pyramid level exactly, in which 0
+    is background and each connected region of one other value becomes an object."""
 
     GEOJSON = 0
     LABEL_MASK = 1
