@@ -74,7 +74,7 @@ class StageRunResult:
     The last three come from an import stage: objects_imported the objects the file gave,
     labels_registered the labels a Permissive import added to the vocabulary,
     features_skipped the GeoJSON features without a supported geometry or, for a label mask,
-    the truncated objects; 0 for a stage with a pipeline. The counters are 0 before a run."""
+    the truncated objects; 0 for a stage with a pipeline."""
 
     name: str
     rerun: bool

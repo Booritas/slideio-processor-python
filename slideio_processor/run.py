@@ -181,7 +181,8 @@ class SlideRun:
         "seam merge". When progress raises, the run is cancelled and its exception is
         raised, with the CancelledError as its __context__. Ctrl-C cancels the run and
         raises KeyboardInterrupt once the run has stopped. A cancelled run raises
-        CancelledError and leaves no partial file.
+        CancelledError and leaves no partial file. A cancellation seen before a stage
+        starts leaves that stage as it was; the workspace may already have been created.
 
         When a Python operation's __init__ or apply raises, the run raises a StageError
         naming the operation, with that exception as its __cause__.

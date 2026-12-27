@@ -125,7 +125,8 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   `operation._python_operation_names` (filled by `Operation.__init_subclass__`). Tests:
   `tests/test_refine_objects.py`.
 - `StageInfo` carries `outcome` and `counters` (store v3); a cancelled run leaves
-  `StageStatus.CANCELLED` with outcome `"cancelled"`.
+  `StageStatus.CANCELLED` with outcome `"cancelled"`; a cancellation seen before the run starts
+  changes nothing (the stage keeps its status).
 - Import stages: `StageDefinition(pipeline=None, imports_file=(ImportKind, path),
   import_policy=ImportPolicy, label_values={value: label})`. `stages._declare` passes
   `_declare_stage` no spec and four import arguments (`import_kind`, `import_path`,
