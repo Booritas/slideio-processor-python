@@ -13,7 +13,11 @@ from slideio_processor import (
     IoError,
     Layer,
     LayerKind,
+    Operation,
+    Output,
+    PipelineSpec,
     Raster,
+    StageDefinition,
     Workspace,
 )
 
@@ -317,8 +321,6 @@ def test_pixel_size_invalid_refused(blob_slide, tmp_path, value):
 
 
 def test_clear_pixel_size_refused_during_long_call(blob_slide, tmp_path):
-    from slideio_processor import Operation, Output, PipelineSpec, StageDefinition
-
     started = threading.Event()
     release = threading.Event()
 
@@ -370,3 +372,65 @@ def test_pixel_size_closed_workspace_refused(blob_slide, tmp_path):
         ws.pixel_size_overridden
     with pytest.raises(IoError):
         ws.clear_pixel_size()
+
+
+def test_describe_reports_layers_stages_and_counters(nuclei_workspace):
+    ws = nuclei_workspace
+    summary = ws.describe()
+    assert summary["summaryVersion"] == 1
+    assert summary["workspacePath"] == ws.path
+    assert summary["isReadOnly"] is False
+    assert summary["slide"]["path"] == ws.slide_path
+    assert summary["slide"]["sceneOpen"] is True
+    assert summary["slide"]["width"] == 600
+    layers = {layer["name"]: layer for layer in summary["layers"]}
+    assert layers["nuclei"]["objectCount"] == 9
+    assert layers["nuclei"]["writerStages"] == ["nuclei"]
+    assert "Area" in layers["nuclei"]["declaredMeasurementKinds"]
+    stage = summary["stages"][0]
+    assert stage["name"] == "nuclei"
+    assert stage["status"] == "Complete"
+    assert stage["outcome"] == ""
+    assert stage["counters"]["objectsWritten"] == 9
+    assert isinstance(stage["record"], dict)
+    assert "area" in summary["measurementNames"]
+
+
+def test_describe_read_only_alongside_a_running_stage(blob_slide, tmp_path):
+    started, release = threading.Event(), threading.Event()
+
+    class Blocking(Operation):
+        name = "test.describe_alongside"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            started.set()
+            release.wait(60)
+            return tile.mean(axis=2, dtype=numpy.float32)
+
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_raster("grey", "float32")
+        ws.declare_stage(StageDefinition("python", PipelineSpec().add(Blocking), writes_raster="grey"))
+        worker = threading.Thread(target=ws.run_stage, args=("python",))
+        worker.start()
+        try:
+            assert started.wait(30)
+            with pytest.raises(InvalidArgumentError, match="describe"):
+                ws.describe()                       # the running object refuses
+            with Workspace.open_read_only(tmp_path / "ws") as reader:
+                summary = reader.describe()         # another object reads alongside
+            assert summary["isReadOnly"] is True
+            assert summary["stages"][0]["status"] == "Running"
+            assert summary["stages"][0]["counters"] is None
+        finally:
+            release.set()
+            worker.join(60)
+        assert ws.describe()["stages"][0]["status"] == "Complete"
+
+
+def test_describe_closed_refused(blob_slide, tmp_path):
+    ws = Workspace.create(tmp_path / "ws", blob_slide)
+    ws.close()
+    with pytest.raises(IoError):
+        ws.describe()

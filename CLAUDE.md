@@ -135,6 +135,9 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   so Ctrl-C cancels them; after the first Ctrl-C it waits for the call to finish, swallowing
   further Ctrl-Cs, so `_end_long_call` never runs under a live native call. Queries run
   alongside.
+- `describe()` returns the library's `describeWorkspace` JSON parsed, not cached. It runs inside
+  `_mutation()` (no writable workspace needed): the summary's asserted-measurement-names read
+  shares a store snapshot with a CSV export of the same `Workspace` object.
 - Pixel size override: `pixel_size_um=` on `Workspace.create/open` and `SlideRun` (with
   `slide_pixel_size=True` on `SlideRun`; both is an `InvalidArgumentError`) is checked by
   `run._pixel_size` before the native call (bool, non-number, 0, negative, NaN, inf refused,

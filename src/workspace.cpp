@@ -1,5 +1,5 @@
 // Workspace: _Workspace (the library's Workspace, shared), its five ways to open, and its
-// layers and rasters by name. Every call that reaches the library runs with the GIL released;
+// layers and rasters by name and its JSON summary. Every call that reaches the library runs with the GIL released;
 // Python objects are read before and built after.
 #include "bindings.hpp"
 #include "python_runtime.hpp"
@@ -10,6 +10,7 @@
 #include <slideio/processor/core/data_type.hpp>
 #include <slideio/processor/core/error.hpp>
 #include <slideio/processor/core/ids.hpp>
+#include <slideio/processor/run/workspace_summary.hpp>
 #include <slideio/processor/storage/layer_registry.hpp>
 #include <slideio/processor/storage/object_store.hpp>
 #include <slideio/processor/storage/raster_store.hpp>
@@ -292,5 +293,13 @@ void bindWorkspace(py::module_& m) {
             [](sp::Workspace& self, const std::string& name, const std::string& dtype, int32_t planes) {
                 declareRaster(self, name, dataTypeOf(dtype), planes);
             },
-            py::arg("name"), py::arg("dtype"), py::arg("planes"), Release());
+            py::arg("name"), py::arg("dtype"), py::arg("planes"), Release())
+        .def(
+            "describe",
+            [](sp::Workspace& self) {
+                return slideio_processor_python::readLibraryText([&self](char* buffer, int32_t capacity) {
+                    return sp::describeWorkspace(self, buffer, capacity);
+                });
+            },
+            Release());
 }

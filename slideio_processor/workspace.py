@@ -2,6 +2,7 @@
 import contextlib
 import dataclasses
 import enum
+import json
 import os
 import threading
 from collections import abc
@@ -145,8 +146,8 @@ class Workspace:
     member raises IoError.
 
     One long call (run_stage or export) of an object runs at a time: a second one, close(),
-    or any declare, drop or mark_stale of the object while it is in progress raises
-    InvalidArgumentError. Queries may run alongside it from other threads.
+    describe(), or any declare, drop or mark_stale of the object while it is in progress
+    raises InvalidArgumentError. Queries may run alongside it from other threads.
     """
 
     __slots__ = ("_native", "_closed", "_path", "_slide_path", "_scene_index", "_read_only", "_state", "_running")
@@ -260,6 +261,17 @@ class Workspace:
         with self._mutation("clear the pixel size") as handle:
             handle.clear_pixel_size()
 
+    def describe(self) -> dict:
+        """What the workspace holds and the state of its stages, as the library's one JSON object
+        parsed into a dict: summaryVersion, workspacePath, isReadOnly, slide, pixelSize, provenance,
+        layers, rasters, stages (each with status, isStale, outcome, counters and record),
+        vocabulary and measurementNames. Works on a read-only workspace and alongside a stage
+        another process or object runs; a stage run or export of this object in progress raises
+        InvalidArgumentError (the summary and a CSV export share a store snapshot)."""
+        with self._mutation("describe the workspace") as handle:
+            text = handle.describe()
+        return json.loads(text)
+
     def close(self) -> None:
         """Closes the store, releasing the writer lock, and releases the slide. A second
         call does nothing. When closing the store fails, IoError is raised and the
@@ -300,8 +312,8 @@ class Workspace:
 
     @contextlib.contextmanager
     def _mutation(self, what):
-        """Holds _state around one declare, drop or mark_stale of the native workspace, so
-        that neither close() nor a long call starts meanwhile, and refuses it while a long
+        """Holds _state around one declare, drop, mark_stale or describe of the native
+        workspace, so that neither close() nor a long call starts meanwhile, and refuses it while a long
         call of this object is in progress (decision 8: only queries run alongside one).
         Validate the arguments before entering: _state is not reentrant."""
         with self._state:
