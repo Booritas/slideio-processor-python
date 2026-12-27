@@ -1,4 +1,5 @@
 import json
+import threading
 
 import numpy
 import pytest
@@ -128,3 +129,31 @@ def test_redefinition_changes_the_description():
     entry = describe("test.catalog_redefined")
     assert entry["description"] == "second"
     assert list(entry["parameters"]["properties"]) == ["k", "version"]
+
+
+def test_describe_is_consistent_while_the_class_is_redefined():
+    name = "test.catalog_concurrent"
+    body = {"name": name, "version": "1", "output": Output.RASTER,
+            "apply": lambda self, tile, context: tile.mean(axis=2, dtype=numpy.float32)}
+
+    def redefine(parameters):
+        type("Concurrent", (Operation,), dict(body, parameters=parameters))
+
+    redefine({"k": 1})
+    errors = []
+
+    def redefine_repeatedly():
+        try:
+            for i in range(300):
+                redefine({"k": 1, "m": 2.5} if i % 2 == 0 else {"k": 1})
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=redefine_repeatedly)
+    thread.start()
+    try:
+        seen = [list(describe(name)["parameters"]["properties"]) for _ in range(300)]
+    finally:
+        thread.join()
+    assert not errors
+    assert [keys for keys in seen if keys not in (["k", "version"], ["k", "m", "version"])] == []

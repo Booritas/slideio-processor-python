@@ -406,6 +406,11 @@ public:
         }
         return s->descriptors[static_cast<size_t>(index)];
     }
+    // One snapshot for the whole visit: a redefinition cannot mix two declarations' parameters.
+    void forEachParameter(void (*visit)(const sp::ParameterDescriptor&, void*), void* context) const override {
+        const SnapshotPtr s = snapshot();
+        for (const sp::ParameterDescriptor& descriptor : s->descriptors) visit(descriptor, context);
+    }
 
 private:
     sp::OperationPtr standIn(SnapshotPtr s, const sp::OperationParameters& parameters) const {
