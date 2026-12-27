@@ -315,8 +315,9 @@ run.run()
 - **Label masks.** In the mask, 0 is background and each connected region of one other value
   becomes an object. The image's size must match a pyramid level of the slide exactly. SlideIO
   must open it as a single-channel integer raster of at most 32 bits. A greyscale TIFF written
-  by Pillow with its defaults is refused, because SlideIO reports zero channels for it; writing
-  the TIFF `SamplesPerPixel` tag (`tiffinfo={277: 1}`) makes it readable.
+  by Pillow with its defaults, which carries no `SamplesPerPixel` tag, is read as one channel
+  (SlideIO wheels published from 2026-12-27 on; older wheels need the tag,
+  `tiffinfo={277: 1}`).
 - **Counts.** `objects_imported` counts the objects the file gave and `labels_registered` the
   labels a permissive import added. `features_skipped` counts the GeoJSON features without a
   supported geometry or, for a label mask, the truncated objects. `SlideRun`'s `StageResult`

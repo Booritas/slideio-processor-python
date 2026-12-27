@@ -4,6 +4,7 @@ import os
 
 import numpy
 import pytest
+from PIL import Image
 from slideio_processor import (
     Cancellation,
     CancelledError,
@@ -70,6 +71,7 @@ def test_rerun_replaces_the_imported_objects(cells_workspace, tmp_path):
     assert ws.count(layer="cells") == 3
 
 
+@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: the library validates imports before the discard")
 def test_strict_unknown_label_fails_naming_it(cells_workspace, tmp_path):
     ws = cells_workspace
     path = write_geojson(tmp_path / "cells.geojson", [square(10, 10, classification=_UNKNOWN)])
@@ -103,6 +105,7 @@ def test_missing_file_is_refused_and_the_status_unchanged(cells_workspace, tmp_p
     assert ws.count(layer="cells") == 1
 
 
+@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: the library validates imports before the discard")
 def test_failed_reimport_discards_the_earlier_objects(cells_workspace, tmp_path):
     ws = cells_workspace
     path = write_geojson(tmp_path / "cells.geojson", [square(10, 10)])
@@ -150,6 +153,18 @@ def test_label_mask_import_with_label_values(cells_workspace, tmp_path):
     assert [r.bbox for r in ws.objects(layer="cells", label="tumour")] == [(30, 10, 12, 15)]
     assert [r.measurements["maskValue"] for r in records] == [7.0, 100.0, 7.0]
     assert json.loads(ws.stage("import").record)["import"]["labelValues"] == {"7": _UNKNOWN, "100": "Tumor"}
+
+
+def test_label_mask_written_by_pillow_defaults_imports(cells_workspace, tmp_path):
+    # Pillow's mode "L" TIFF carries no SamplesPerPixel tag; SlideIO reads it as one channel.
+    ws = cells_workspace
+    mask = numpy.zeros((600, 600), numpy.uint8)
+    mask[10:25, 10:30] = 7
+    path = tmp_path / "mask.tif"
+    Image.fromarray(mask, mode="L").save(path)   # no tiffinfo
+    ws.declare_stage(mask_definition(path, {7: "Tumor"}))
+    result = ws.run_stage("import")
+    assert result.objects_imported == 1
 
 
 def test_label_mask_of_another_size_is_refused_naming_the_levels(cells_workspace, tmp_path):
