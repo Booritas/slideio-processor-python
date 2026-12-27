@@ -65,7 +65,9 @@ class StageResult:
     segment.refine_objects: removed_objects the selected objects an action removed,
     kept_whole_objects those left whole (their pieces absorbed into one, or the neck test
     refusing the split), oversize_objects the objects larger than maximumObjectSizePx, kept
-    or left out as oversizeObjects says. Each is 0 for a stage without such an operation."""
+    or left out as oversizeObjects says. Each is 0 for a stage without such an operation.
+    objects_imported counts the objects an import stage's file gave; 0 for a stage with a
+    pipeline."""
 
     name: str
     ran: bool
@@ -75,6 +77,7 @@ class StageResult:
     removed_objects: int
     kept_whole_objects: int
     oversize_objects: int
+    objects_imported: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -135,6 +138,26 @@ class SlideRun:
                                       pixel_size, slide_pixel_size)
         self._lock = threading.Lock()
         self._requires = tuple(pipeline.requires)
+
+    def import_path(self, stage, path) -> "SlideRun":
+        """Names the file an import stage reads in the next run, in place of the path the
+        pipeline file carries; a path that differs from the workspace's record makes the
+        stage and its dependents stale. stage is a stage name, path a str or os.PathLike.
+        Checked by run(): a stage the file lacks or that imports no file raises StageError
+        naming it, before anything is created. Refused while a run of this object is in
+        progress. Returns self."""
+        if not _text(stage, "SlideRun: the stage name"):
+            raise InvalidArgumentError(f"SlideRun: the stage name must not be empty, got {stage!r}")
+        text = _path_string(path)
+        if not text:
+            raise InvalidArgumentError(f"SlideRun: the import path must not be empty, got {path!r}")
+        if not self._lock.acquire(blocking=False):
+            raise InvalidArgumentError("SlideRun: a run of this object is in progress")
+        try:
+            self._run.import_path(stage, text)
+        finally:
+            self._lock.release()
+        return self
 
     def run(self, *, progress: Optional[Callable[[str, float, int, int], None]] = None,
             cancellation: Optional[Cancellation] = None) -> SlideRunResult:

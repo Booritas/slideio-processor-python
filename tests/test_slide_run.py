@@ -1,20 +1,31 @@
 import _thread
+import json
 import os
 import re
 import threading
 import time
 
+import numpy
 import pytest
 import slideio
 import slideio_processor
 from slideio_processor import (
     Cancellation,
     CancelledError,
+    ExportSpec,
+    ImportKind,
     InvalidArgumentError,
+    Operation,
+    Output,
     PipelineFile,
     SlideRun,
+    StageDefinition,
+    StageError,
+    Workspace,
 )
+from support.imports import square, write_geojson
 from support.loaded_libraries import loaded_library_paths
+from support.pipelines import one_stage_pipeline
 
 _EXPORTS = ["nuclei.csv", "nuclei.geojson", "nuclei-mask.ome.tif", "prob.ome.tif"]
 
@@ -321,3 +332,70 @@ def test_stage_result_has_the_counts(blob_slide, three_stage_json, tmp_path):
         for field in ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects"):
             assert getattr(stage, field) == 0
             assert type(getattr(stage, field)) is int
+
+
+def test_import_path_overrides_the_file_for_one_run(blob_slide, tmp_path):
+    first = write_geojson(tmp_path / "first.geojson", [square(10, 10)])
+    second = write_geojson(tmp_path / "second.geojson", [square(10, 10), square(30, 30)])
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("cells")
+        ws.declare_stage(StageDefinition("import", None, writes_layers=("cells",),
+                                         imports_file=(ImportKind.GEOJSON, first)))
+        file = PipelineFile.from_workspace(ws).add_export(ExportSpec.csv("cells.csv", "cells"))
+    run = SlideRun(file, blob_slide, tmp_path / "run_ws", tmp_path / "out")
+    assert run.import_path("import", second) is run
+    result = run.run()
+    stage = result.stages[0]
+    assert (stage.name, stage.ran, stage.objects_written, stage.objects_imported) == ("import", True, 2, 2)
+    with Workspace.open_read_only(tmp_path / "run_ws") as ws:
+        assert json.loads(ws.stage("import").record)["import"]["path"] == str(second)
+
+
+@pytest.mark.parametrize("stage, path, error", [
+    (3, "a", TypeError),
+    ("", "a", InvalidArgumentError),
+    ("a\0b", "a", InvalidArgumentError),
+    ("tissue", "", InvalidArgumentError),
+    ("tissue", "a\0b", InvalidArgumentError),
+    ("tissue", b"a", TypeError),
+])
+def test_import_path_bad_arguments_refused(blob_slide, three_stage_json, tmp_path, stage, path, error):
+    run = _run(blob_slide, tmp_path, three_stage_json)
+    with pytest.raises(error):
+        run.import_path(stage, path)
+
+
+@pytest.mark.parametrize("stage, why", [("tissue", "imports no file"), ("nope", "does not have")])
+def test_import_path_of_a_stage_that_imports_nothing_is_refused_by_run(blob_slide, three_stage_json, tmp_path,
+                                                                        stage, why):
+    run = _run(blob_slide, tmp_path, three_stage_json)
+    run.import_path(stage, tmp_path / "a.geojson")   # not checked here ...
+    with pytest.raises(StageError, match=f"'{stage}'.*{why}"):   # ... but by run()
+        run.run()
+    assert not (tmp_path / "ws").exists()
+
+
+def test_import_path_refused_during_a_run(blob_slide, tmp_path):
+    started, release = threading.Event(), threading.Event()
+
+    class Blocking(Operation):
+        name = "test.slide_run_import_path_during_run"
+        version = "1"
+        output = Output.RASTER
+
+        def apply(self, tile, context):
+            started.set()
+            release.wait(60)
+            return tile.mean(axis=2, dtype=numpy.float32)
+
+    text = one_stage_pipeline(Blocking.name, Blocking.stage_parameters(), writes_raster="r")
+    run = SlideRun(PipelineFile.from_json(text), blob_slide, tmp_path / "ws", tmp_path / "out")
+    worker = threading.Thread(target=run.run)
+    worker.start()
+    try:
+        assert started.wait(30)
+        with pytest.raises(InvalidArgumentError, match="^SlideRun: a run of this object is in progress$"):
+            run.import_path("python", "x.geojson")
+    finally:
+        release.set()
+        worker.join(60)

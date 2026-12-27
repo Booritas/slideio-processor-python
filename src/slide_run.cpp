@@ -26,7 +26,8 @@ py::tuple toPython(const sp::SlideRunResult& result) {
         stages.append(py::make_tuple(std::string(result.stageName(i)), result.stageRan(i),
                                      result.stageObjectsWritten(i), result.stageTruncatedObjects(i),
                                      result.stageDroppedPixels(i), result.stageRemovedObjects(i),
-                                     result.stageKeptWholeObjects(i), result.stageOversizeObjects(i)));
+                                     result.stageKeptWholeObjects(i), result.stageOversizeObjects(i),
+                                     result.stageObjectsImported(i)));
     }
     py::list exports;
     for (int32_t i = 0; i < result.exportCount(); ++i) {
@@ -37,7 +38,7 @@ py::tuple toPython(const sp::SlideRunResult& result) {
 
 // Runs with the GIL released for the whole C++ run. Returns (stages, exports): a list of
 // (name, ran, objects_written, truncated_objects, dropped_pixels, removed_objects,
-// kept_whole_objects, oversize_objects) and a list of (file, bytes).
+// kept_whole_objects, oversize_objects, objects_imported) and a list of (file, bytes).
 py::tuple run(sp::SlideRun& self, const py::object& progress, sp::CancellationSource& source) {
     std::unique_ptr<PythonProgress> observer;
     if (!progress.is_none()) observer = std::make_unique<PythonProgress>(progress, source);
@@ -86,5 +87,10 @@ void bindRun(py::module_& m) {
              }),
              py::arg("file"), py::arg("slide"), py::arg("scene"), py::arg("workspace"), py::arg("out"),
              py::arg("slide_id"), py::arg("configuration"), py::arg("pixel_size"), py::arg("slide_pixel_size"))
-        .def("run", &run, py::arg("progress"), py::arg("cancellation"));
+        .def("run", &run, py::arg("progress"), py::arg("cancellation"))
+        .def("import_path",
+             [](sp::SlideRun& self, const std::string& stage, const std::string& path) {
+                 self.importPath(stage.c_str(), path.c_str());
+             },
+             py::arg("stage"), py::arg("path"), py::call_guard<py::gil_scoped_release>());
 }

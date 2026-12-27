@@ -6,6 +6,8 @@ import pytest
 from slideio_processor import (
     ExportKind,
     ExportSpec,
+    ImportKind,
+    ImportPolicy,
     InvalidArgumentError,
     IoError,
     Operation,
@@ -16,6 +18,7 @@ from slideio_processor import (
     StageDefinition,
     Workspace,
 )
+from support.imports import square, write_geojson
 
 
 def test_round_trip(three_stage_json):
@@ -140,3 +143,24 @@ def test_from_workspace_runs_with_slide_run(nuclei_workspace, blob_slide, tmp_pa
     assert [s.name for s in r.stages] == ["nuclei"]
     assert r.stages[0].ran
     assert r.stages[0].objects_written == 9
+
+
+def test_import_stage_round_trips_through_the_file(blob_slide, tmp_path):
+    path = write_geojson(tmp_path / "cells.geojson", [square(10, 10)])
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("cells")
+        ws.declare_stage(StageDefinition("import", None, writes_layers=("cells",),
+                                         imports_file=(ImportKind.GEOJSON, path), import_policy=ImportPolicy.PERMISSIVE))
+        file = PipelineFile.from_workspace(ws)
+    text = file.to_json()
+    record = next(s for s in json.loads(text)["stages"] if s["stage"] == "import")
+    assert record["stageRecordVersion"] == 2
+    assert record["pipeline"] is None
+    assert record["import"]["kind"] == "GeoJson"
+    assert PipelineFile.from_json(text) == file
+    assert file.stage_names == ["import"]
+
+    # The file read back runs, with another file in place of the one it carries.
+    other = write_geojson(tmp_path / "other.geojson", [square(10, 10), square(30, 30), square(50, 50)])
+    run = SlideRun(PipelineFile.from_json(text), blob_slide, tmp_path / "run_ws", tmp_path / "out")
+    assert run.import_path("import", other).run().stages[0].objects_imported == 3

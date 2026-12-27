@@ -139,6 +139,8 @@ class PipelineFile:
     def from_workspace(cls, workspace) -> "PipelineFile":
         """Takes the layers, rasters and stages of an open Workspace (it is only read), to
         run them on other slides with SlideRun. Exports are not taken; add them.
+        An import stage is taken with the path the workspace records; SlideRun.import_path
+        replaces it for one run.
 
         The module of every Python operation the stages use is added to requires, read
         from each stage record's "operationOrigins", so that a run imports it first. An
