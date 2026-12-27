@@ -96,7 +96,7 @@ def test_run_stage_progress_raises(blob_slide, tmp_path):
         assert ws.stage("nuclei").status is not StageStatus.COMPLETE
 
 
-@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: the library validates imports before the discard")
+@pytest.mark.xfail(strict=True, reason="plan 3 Task 4: a token cancelled before the run leaves the status unchanged")
 def test_run_stage_cancelled(blob_slide, tmp_path):
     c = Cancellation()
     c.cancel()

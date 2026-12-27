@@ -162,6 +162,8 @@ def test_label_mask_written_by_pillow_defaults_imports(cells_workspace, tmp_path
     mask[10:25, 10:30] = 7
     path = tmp_path / "mask.tif"
     Image.fromarray(mask, mode="L").save(path)   # no tiffinfo
+    with Image.open(path) as written:
+        assert 277 not in written.tag_v2   # else this test proves nothing
     ws.declare_stage(mask_definition(path, {7: "Tumor"}))
     result = ws.run_stage("import")
     assert result.objects_imported == 1
