@@ -14,6 +14,7 @@
 #include <slideio/processor/pipeline/pipeline_spec.hpp>
 #include <slideio/processor/storage/layer_registry.hpp>
 #include <slideio/processor/storage/raster_store.hpp>
+#include <slideio/processor/storage/stage_state_reader.hpp>
 #include <slideio/processor/storage/store.hpp>
 #include <slideio/processor/storage/types.hpp>
 #include <slideio/processor/workspace/stage_definition.hpp>
@@ -125,6 +126,8 @@ struct StageRow {
     int32_t blocker;
     std::optional<std::string> blockerName;
     std::string record;
+    std::string outcome;
+    std::string counters;
 };
 
 // Reads what the registry reports about a stage. Call with the GIL released.
@@ -151,6 +154,9 @@ StageRow stageRow(sp::Workspace& workspace, const std::string& name) {
     row.runnable = blocker == sp::RunBlocker::None;
     if (blockerName != nullptr) row.blockerName = std::string(blockerName);
     row.record = stages.configuration(id);
+    const sp::StageStateReader& states = workspace.store()->stageStates();
+    row.outcome = states.outcome(id);
+    row.counters = states.counters(id);
     return row;
 }
 
@@ -290,7 +296,7 @@ void bindStages(py::module_& m) {
                                   py::tuple(py::cast(row.dependencies)), py::tuple(py::cast(row.unresolved)),
                                   row.runnable, row.blocker,
                                   row.blockerName ? py::object(py::str(*row.blockerName)) : py::object(py::none()),
-                                  row.record);
+                                  row.record, row.outcome, row.counters);
         },
         py::arg("workspace"), py::arg("name"));
 

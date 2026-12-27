@@ -326,10 +326,14 @@ class LayerRasterContent(enum.IntEnum):
 
 
 class StageStatus(enum.IntEnum):
+    """A stage's status. CANCELLED: stopped by a cancellation; blocks dependents and re-runs
+    like FAILED."""
+
     PENDING = 0
     RUNNING = 1
     COMPLETE = 2
     FAILED = 3
+    CANCELLED = 4
 
 
 class RunBlocker(enum.IntEnum):
@@ -453,7 +457,10 @@ class StageInfo:
     """A declared stage as the registry reports it. completed_at is when it last completed
     (UTC), None if never; dependencies are the stages it depends on, unresolved_dependencies
     the depends_on names no stage carries yet; blocker is why it cannot run (blocker_name the
-    stage concerned); record is its stored configuration JSON."""
+    stage concerned); record is its stored configuration JSON. outcome is "" for a Complete or
+    never-run stage, "cancelled" for a Cancelled one and the error text for a Failed one.
+    counters is the library's stored JSON object: None when none is recorded (a stage that never
+    ran, or is running); {} after a failed or cancelled run."""
 
     name: str
     status: StageStatus
@@ -466,16 +473,19 @@ class StageInfo:
     blocker: RunBlocker
     blocker_name: Optional[str]
     record: str
+    outcome: str
+    counters: Optional[dict]
 
 
 def _info(row):
     (name, status, stale, deterministic, completed_ms, dependencies, unresolved, runnable, blocker,
-     blocker_name, record) = row
+     blocker_name, record, outcome, counters) = row
     completed_at = None
     if completed_ms != 0:
         completed_at = datetime.datetime.fromtimestamp(completed_ms / 1000, tz=datetime.timezone.utc)
     return StageInfo(name, StageStatus(status), stale, deterministic, completed_at, tuple(dependencies),
-                     tuple(unresolved), runnable, RunBlocker(blocker), blocker_name, record)
+                     tuple(unresolved), runnable, RunBlocker(blocker), blocker_name, record, outcome,
+                     json.loads(counters) if counters else None)
 
 
 def _declare(handle, definition):

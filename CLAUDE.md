@@ -116,6 +116,8 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   them as JSON text. It refuses Python operations, by class or by a name in
   `operation._python_operation_names` (filled by `Operation.__init_subclass__`). Tests:
   `tests/test_refine_objects.py`.
+- `StageInfo` carries `outcome` and `counters` (store v3); a cancelled run leaves
+  `StageStatus.CANCELLED` with outcome `"cancelled"`.
 - Names, not ids: every public call takes and returns layer, stage and raster names; the
   native layer resolves them and an unknown name raises `InvalidArgumentError` naming it.
 - GIL rule: every native call that reaches the store, the workspace, a cursor, a stage run or an

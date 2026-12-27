@@ -17,7 +17,7 @@ from slideio_processor import (
     StageStatus,
     Workspace,
 )
-from support.workspaces import nuclei_spec
+from support.workspaces import nuclei_definition, nuclei_spec
 
 
 def test_spec_json_round_trip():
@@ -484,3 +484,28 @@ def test_add_refuses_python_operations_in_an_action_string():
     ok = json.dumps([{"select": "a", "operations": [{"name": "pixel.distance_weight", "parameters": {}}]}])
     assert PipelineSpec().add("segment.refine_objects", actions=ok).operations[0][1]["actions"] == ok
     assert PipelineSpec().add("segment.refine_objects", actions="not json").operations[0][1]["actions"] == "not json"
+
+
+def test_stage_info_outcome_and_counters(nuclei_workspace):
+    info = nuclei_workspace.stage("nuclei")
+    assert info.status is StageStatus.COMPLETE
+    assert info.outcome == ""
+    assert isinstance(info.counters, dict)
+    assert info.counters["objectsWritten"] == 9
+    assert list(info.counters) == ["objectsWritten", "edgesAsserted", "derivedEdges", "truncatedObjects",
+                                   "droppedPixels", "removedObjects", "keptWholeObjects", "oversizeObjects",
+                                   "objectsImported", "labelsRegistered", "featuresSkipped"]
+
+
+def test_pending_stage_has_no_outcome_or_counters(blob_slide, tmp_path):
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("nuclei")
+        info = ws.declare_stage(nuclei_definition())
+        assert info.status is StageStatus.PENDING
+        assert info.outcome == ""
+        assert info.counters is None
+
+
+def test_stage_status_has_cancelled():
+    assert StageStatus.CANCELLED == 4
+    assert [s.name for s in StageStatus] == ["PENDING", "RUNNING", "COMPLETE", "FAILED", "CANCELLED"]

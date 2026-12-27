@@ -102,7 +102,7 @@ def test_run_stage_cancelled(blob_slide, tmp_path):
     with _nuclei(tmp_path / "ws", blob_slide) as ws:
         with pytest.raises(CancelledError):
             ws.run_stage("nuclei", cancellation=c)
-        assert ws.stage("nuclei").status is not StageStatus.COMPLETE
+        assert ws.stage("nuclei").status is StageStatus.CANCELLED
 
 
 def test_bad_cancellation_refused(blob_slide, tmp_path):
@@ -155,7 +155,9 @@ def test_run_stage_keyboard_interrupt(blob_slide, tmp_path):
             timer.join()
         assert time.monotonic() - start < 20
         assert isinstance(info.value.__cause__, CancelledError)
-        assert ws.stage("python").status is StageStatus.FAILED
+        assert ws.stage("python").status is StageStatus.CANCELLED
+        assert ws.stage("python").outcome == "cancelled"
+        assert ws.stage("python").counters == {}
 
 
 def test_python_operation_failure_is_the_cause(blob_slide, tmp_path):
@@ -175,6 +177,8 @@ def test_python_operation_failure_is_the_cause(blob_slide, tmp_path):
         assert isinstance(info.value.__cause__, ValueError)
         assert str(info.value.__cause__) == "boom"
         assert ws.stage("python").status is StageStatus.FAILED
+        assert "boom" in ws.stage("python").outcome
+        assert ws.stage("python").counters == {}
 
 
 def test_read_only_refuses_run(nuclei_workspace):
@@ -529,7 +533,9 @@ def test_second_ctrl_c_waits_for_the_run(blob_slide, tmp_path):
         assert "cannot close while a stage run" in str(close_errors[0])
         assert not ws.closed
         assert isinstance(info.value.__cause__, CancelledError)
-        assert ws.stage("python").status is StageStatus.FAILED
+        assert ws.stage("python").status is StageStatus.CANCELLED
+        assert ws.stage("python").outcome == "cancelled"
+        assert ws.stage("python").counters == {}
     finally:
         signal.signal(signal.SIGINT, previous)
         release.set()
