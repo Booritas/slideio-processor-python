@@ -103,6 +103,19 @@ def test_missing_file_is_refused_and_the_status_unchanged(cells_workspace, tmp_p
     assert ws.count(layer="cells") == 1
 
 
+def test_failed_reimport_discards_the_earlier_objects(cells_workspace, tmp_path):
+    ws = cells_workspace
+    path = write_geojson(tmp_path / "cells.geojson", [square(10, 10)])
+    ws.declare_stage(geojson_definition(path))
+    ws.run_stage("import")
+    assert ws.count(layer="cells") == 1
+    path.write_text('{"type": "FeatureCollection", "features": [', encoding="utf-8")
+    with pytest.raises(StageError, match="cells.geojson"):
+        ws.run_stage("import")
+    assert ws.stage("import").status is StageStatus.FAILED
+    assert ws.count(layer="cells") == 0
+
+
 def test_cancelled_import_leaves_nothing_and_cancelled(blob_slide, tmp_path):
     # Two objects a batch, as the library's test: the first progress report follows a
     # committed batch, and the cancellation it raises must still leave nothing.

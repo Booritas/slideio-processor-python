@@ -262,9 +262,11 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   (`configure_logging(file=...)`), the Python log records and the export files therefore fall
   under the deployment's HIPAA Security Rule and GDPR controls for their storage and access.
   Choose a `slide_id` that is not patient-identifying. A pipeline file, a stage record,
-  `describe()` and import error messages carry the import file's path as given. A tool that
-  returns them to a user or to a language model should redact or relativise the paths first;
-  a mask or annotation file name often carries a case identifier.
+  `describe()` and import error messages carry the import file's path as given. The
+  `describe()` summary also carries `workspacePath`, `slide.path` and `provenance.slideId`,
+  and a failed stage's `outcome` (also `StageInfo.outcome`) can carry the import path. An MCP
+  server or other tool must redact or omit all of these before returning them to a user or to
+  a language model; slide and annotation file names and slide ids often carry case identifiers.
 
 ### Importing objects
 
@@ -297,9 +299,14 @@ run.import_path("cells", "other-cells.geojson").import_path("regions", "other-re
 run.run()
 ```
 
-- **The file.** Its path is part of the declaration, so another path is a changed stage. The
-  file is opened only when the stage runs; a missing or unreadable one raises `StageError`
-  naming it and leaves the stage's status and objects as they were.
+- **The file.** Its path is part of the declaration, so another path is a changed stage. A file
+  changed under the same path does not make the stage stale: to re-import it, call
+  `run_stage()` again, or `Workspace.mark_stale()` before a `SlideRun`.
+- **Failed imports.** The file is opened only when the stage runs. A file that cannot be opened,
+  or a label mask refused before the run (its type, channels or size), raises `StageError` and
+  leaves the stage's status and objects as they were. A file that fails during the import
+  (malformed GeoJSON, a label `STRICT` refuses) raises `StageError` and leaves the stage
+  `FAILED`; a re-run has by then discarded the earlier objects.
 - **Labels.** `import_policy` says what happens to a label the vocabulary lacks:
   `ImportPolicy.STRICT`, the default, fails the stage, and `PERMISSIVE` registers it.
   `label_values` maps the pixel values of a label mask to labels, and is not accepted for

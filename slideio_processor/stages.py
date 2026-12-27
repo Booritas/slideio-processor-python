@@ -328,8 +328,8 @@ class LayerRasterContent(enum.IntEnum):
 
 class ImportKind(enum.IntEnum):
     """What the file of an import stage holds. GEOJSON: a GeoJSON feature collection,
-    QuPath-shaped; LABEL_MASK: an image whose pixel values are object ids, 0 background,
-    whose size matches a pyramid level exactly."""
+    QuPath-shaped; LABEL_MASK: an image in which 0 is background and each connected region of
+    one other value becomes an object, whose size matches a pyramid level exactly."""
 
     GEOJSON = 0
     LABEL_MASK = 1
@@ -452,11 +452,12 @@ class StageDefinition:
     An import stage takes its objects from a file instead: pipeline is None and imports_file
     is (ImportKind, path). It writes one layer and, apart from depends_on, declares nothing
     else; declare_stage() refuses the rest. The path is part of the declaration, so another
-    path is a changed stage; the file is opened only when the stage runs. import_policy says
-    what happens to a label the vocabulary lacks, and label_values maps pixel values of a label
-    mask to labels (objects of other values stay unlabelled; an ObjectQuery's label finds the
-    labelled ones, whose ObjectRecord.label stays None). Both are ignored without
-    imports_file."""
+    path is a changed stage; the file is opened only when the stage runs. A file changed under
+    the same path does not make the stage stale: to re-import it, call Workspace.run_stage()
+    again, or Workspace.mark_stale() before a SlideRun. import_policy says what happens to a
+    label the vocabulary lacks, and label_values maps pixel values of a label mask to labels
+    (objects of other values stay unlabelled; an ObjectQuery's label finds the labelled ones,
+    whose ObjectRecord.label stays None). Both are ignored without imports_file."""
 
     name: str
     pipeline: Optional[PipelineSpec]

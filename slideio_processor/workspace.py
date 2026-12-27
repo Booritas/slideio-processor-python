@@ -447,9 +447,12 @@ class Workspace:
         returns what it wrote. Its dependencies must be complete and current: the library
         refuses the run otherwise, with a StageError naming the dependency.
 
-        An import stage reads its file instead of running a pipeline; a missing or unreadable
-        file raises StageError naming it and leaves the stage's status and objects as they
-        were.
+        An import stage reads its file instead of running a pipeline. A file that cannot be
+        opened, or a label mask refused before the run (its type, channels or size), raises
+        StageError and leaves the stage's status and objects as they were. A file that fails
+        during the import (malformed GeoJSON, a label STRICT refuses) raises StageError and
+        leaves the stage StageStatus.FAILED; a re-run has by then discarded the earlier
+        objects.
 
         progress(name, fraction, completed, total) is called from worker threads, as for
         SlideRun.run: when it raises, the run is cancelled and its exception is raised,

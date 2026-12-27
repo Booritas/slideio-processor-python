@@ -67,7 +67,9 @@ class StageResult:
     refusing the split), oversize_objects the objects larger than maximumObjectSizePx, kept
     or left out as oversizeObjects says. Each is 0 for a stage without such an operation.
     objects_imported counts the objects an import stage's file gave; 0 for a stage with a
-    pipeline."""
+    pipeline and when ran is False. A file changed under the same path does not make an import
+    stage stale: to re-import it, call Workspace.run_stage() again, or Workspace.mark_stale()
+    before the run."""
 
     name: str
     ran: bool
