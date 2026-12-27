@@ -83,7 +83,8 @@ records), `src/python_operation.cpp` (factory and stand-in operations), `src/pyt
   `unit`, `minimum`, `maximum` and `choices` (`operation._parameter_snapshot`, from a
   `Parameter` or a bare default). The factory answers `description`, `parameterCount` and
   `parameterAt` from that snapshot (no Python). `catalog()` and `describe()` parse the
-  library's JSON.
+  library's JSON. The factory answers `forEachParameter` from one snapshot, so a `describe()`
+  never mixes two declarations' parameters.
 - Decision 4: one Python instance per stand-in, built on its first tile.
 - Decision 7: the cause is chained through a Python-side record list keyed by operation name
   (`_record_error`, `_take_errors`); `SlideRun.run` attaches the first record since its mark as
@@ -128,8 +129,10 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
 - Import stages: `StageDefinition(pipeline=None, imports_file=(ImportKind, path),
   import_policy=ImportPolicy, label_values={value: label})`. `stages._declare` passes
   `_declare_stage` no spec and four import arguments (`import_kind`, `import_path`,
-  `import_policy`, `label_values`). `StageRunResult` carries `objects_imported`,
-  `labels_registered` and `features_skipped`; `StageResult` carries `objects_imported` only.
+  `import_policy`, `label_values`). `StageRunResult` and `StageResult` carry `objects_imported`
+  (the objects the file gave), `labels_registered` (the labels a permissive import added) and
+  `features_skipped` (the GeoJSON features without a supported geometry or, for a label mask,
+  the truncated objects).
 - `SlideRun.import_path(stage, path)` takes the run lock without blocking, so it is refused
   during a run of the object. The override lasts for the life of the object; the stage name is
   checked by `run()`.
