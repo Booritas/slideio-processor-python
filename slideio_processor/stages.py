@@ -450,8 +450,8 @@ class StageDefinition:
     declared.
 
     An import stage takes its objects from a file instead: pipeline is None and imports_file
-    is (ImportKind, path). It writes one layer and declares nothing else; declare_stage()
-    refuses the rest. The path is part of the declaration, so another path is a changed stage;
+    is (ImportKind, path). It writes one layer and, apart from depends_on, declares nothing
+    else; declare_stage() refuses the rest. The path is part of the declaration, so another path is a changed stage;
     the file is opened only when the stage runs. import_policy says what happens to a label
     the vocabulary lacks, and label_values maps pixel values of a label mask to labels
     (objects of other values stay unlabelled; an ObjectQuery's label finds the labelled ones,

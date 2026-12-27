@@ -270,7 +270,7 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
 
 An import stage takes its objects from a file instead of running a pipeline: a GeoJSON
 feature collection, QuPath-shaped, or a label mask. Its `pipeline` is `None`, it writes one
-layer and it declares nothing else.
+layer and, apart from `depends_on`, it declares nothing else.
 
 ```python
 from slideio_processor import (ImportKind, ImportPolicy, PipelineFile, SlideRun,
@@ -305,11 +305,11 @@ run.run()
   `label_values` maps the pixel values of a label mask to labels, and is not accepted for
   GeoJSON. Objects of other values stay unlabelled. An `ObjectQuery`'s `label` finds the
   labelled ones, whose `ObjectRecord.label` stays `None`.
-- **Label masks.** The pixel values are object ids, 0 background, and the image's size must
-  match a pyramid level of the slide exactly. SlideIO must open it as a single-channel integer
-  raster of at most 32 bits. A greyscale TIFF written by Pillow with its defaults is refused,
-  because SlideIO reports zero channels for it; writing the TIFF `SamplesPerPixel` tag
-  (`tiffinfo={277: 1}`) makes it readable.
+- **Label masks.** In the mask, 0 is background and each connected region of one other value
+  becomes an object. The image's size must match a pyramid level of the slide exactly. SlideIO
+  must open it as a single-channel integer raster of at most 32 bits. A greyscale TIFF written
+  by Pillow with its defaults is refused, because SlideIO reports zero channels for it; writing
+  the TIFF `SamplesPerPixel` tag (`tiffinfo={277: 1}`) makes it readable.
 - **Counts.** `objects_imported` counts the objects the file gave and `labels_registered` the
   labels a permissive import added. `features_skipped` counts the GeoJSON features without a
   supported geometry or, for a label mask, the truncated objects. `SlideRun`'s `StageResult`
