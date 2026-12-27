@@ -120,6 +120,33 @@ def test_labels_operation_describes_target_layer():
     assert properties["targetLayer"] == {"type": "string", "x-kind": "layerBinding", "default": ""}
 
 
+def test_parameter_unit_is_described_as_x_unit():
+    class Measured(Operation):
+        name = "test.catalog_unit"
+        version = "1"
+        output = Output.RASTER
+        parameters = {"m": Parameter(2.5, unit="um")}
+
+        def apply(self, tile, context):
+            return tile.mean(axis=2, dtype=numpy.float32)
+
+    assert describe(Measured.name)["parameters"]["properties"]["m"]["x-unit"] == "um"
+
+
+def test_labels_operation_lists_target_layer_after_its_parameters():
+    class Labels(Operation):
+        name = "test.catalog_labels_with_parameter"
+        version = "1"
+        output = Output.LABELS
+        parameters = {"m": 1}
+
+        def apply(self, tile, context):
+            return numpy.zeros(tile.shape[:2], numpy.int32)
+
+    properties = describe(Labels.name)["parameters"]["properties"]
+    assert list(properties) == ["m", "version", "targetLayer"]
+
+
 def test_redefinition_changes_the_description():
     body = {"name": "test.catalog_redefined", "version": "1", "output": Output.RASTER,
             "apply": lambda self, tile, context: tile.mean(axis=2, dtype=numpy.float32)}

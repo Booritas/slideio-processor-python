@@ -93,7 +93,7 @@ def test_run_stage_progress_raises(blob_slide, tmp_path):
         with pytest.raises(ZeroDivisionError) as info:
             ws.run_stage("nuclei", progress=progress)
         assert isinstance(info.value.__context__, CancelledError)
-        assert ws.stage("nuclei").status is not StageStatus.COMPLETE
+        assert ws.stage("nuclei").status is StageStatus.CANCELLED
 
 
 def test_run_stage_cancelled_before_the_run_changes_nothing(blob_slide, tmp_path):

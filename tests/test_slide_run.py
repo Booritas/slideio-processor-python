@@ -336,7 +336,7 @@ def test_stage_result_has_the_counts(blob_slide, three_stage_json, tmp_path):
             assert type(getattr(stage, field)) is int
 
 
-def test_import_path_overrides_the_file_for_one_run(blob_slide, tmp_path):
+def test_import_path_overrides_the_files_path(blob_slide, tmp_path):
     first = write_geojson(tmp_path / "first.geojson", [square(10, 10)])
     second = write_geojson(tmp_path / "second.geojson", [square(10, 10), square(30, 30)])
     with Workspace.create(tmp_path / "ws", blob_slide) as ws:
@@ -385,17 +385,17 @@ def test_stage_result_reports_import_counters(blob_slide, tmp_path):
     assert (again.ran, again.objects_imported, again.labels_registered, again.features_skipped) == (False, 0, 0, 0)
 
 
-@pytest.mark.parametrize("stage, path, error", [
-    (3, "a", TypeError),
-    ("", "a", InvalidArgumentError),
-    ("a\0b", "a", InvalidArgumentError),
-    ("tissue", "", InvalidArgumentError),
-    ("tissue", "a\0b", InvalidArgumentError),
-    ("tissue", b"a", TypeError),
+@pytest.mark.parametrize("stage, path, error, match", [
+    (3, "a", TypeError, None),
+    ("", "a", InvalidArgumentError, "got ''"),
+    ("a\0b", "a", InvalidArgumentError, "NUL"),
+    ("tissue", "", InvalidArgumentError, "got ''"),
+    ("tissue", "a\0b", InvalidArgumentError, "NUL"),
+    ("tissue", b"a", TypeError, None),
 ])
-def test_import_path_bad_arguments_refused(blob_slide, three_stage_json, tmp_path, stage, path, error):
+def test_import_path_bad_arguments_refused(blob_slide, three_stage_json, tmp_path, stage, path, error, match):
     run = _run(blob_slide, tmp_path, three_stage_json)
-    with pytest.raises(error):
+    with pytest.raises(error, match=match):
         run.import_path(stage, path)
 
 
@@ -425,7 +425,15 @@ def test_import_path_refused_during_a_run(blob_slide, tmp_path):
 
     text = one_stage_pipeline(Blocking.name, Blocking.stage_parameters(), writes_raster="r")
     run = SlideRun(PipelineFile.from_json(text), blob_slide, tmp_path / "ws", tmp_path / "out")
-    worker = threading.Thread(target=run.run)
+    results, errors = [], []
+
+    def first():
+        try:
+            results.append(run.run())
+        except BaseException as error:  # noqa: B036
+            errors.append(error)
+
+    worker = threading.Thread(target=first)
     worker.start()
     try:
         assert started.wait(30)
@@ -434,3 +442,6 @@ def test_import_path_refused_during_a_run(blob_slide, tmp_path):
     finally:
         release.set()
         worker.join(60)
+    assert not worker.is_alive()
+    assert not errors
+    assert len(results) == 1 and all(s.ran for s in results[0].stages)
