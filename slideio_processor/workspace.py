@@ -193,6 +193,14 @@ class Workspace:
                 path, slide_path, index, _configuration(configuration), pixel_size))
         raise TypeError(f"Workspace: the slide must be a path or a slideio.Scene, got {slide!r}")
 
+    @staticmethod
+    def roi_from_geojson(path) -> list:
+        """The first polygon of a GeoJSON file (its first feature with a Polygon or MultiPolygon
+        geometry; earlier features without one are skipped), as the rings PipelineSpec(polygon=...)
+        takes: a list of (int64 array of shape (n, 2), hole) in level-0 pixels. InvalidArgumentError
+        when the file holds no polygon or is not GeoJSON; IoError when it cannot be read."""
+        return _native._roi_from_geojson(_path(path, "the GeoJSON path"))
+
     @classmethod
     def open(cls, path, *, slide=None, scene=None, configuration=None, pixel_size_um=None) -> "Workspace":
         """Opens an existing workspace for writing. Without slide, the slide is reopened from

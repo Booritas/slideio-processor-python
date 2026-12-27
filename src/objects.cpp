@@ -56,8 +56,6 @@ std::string idText(const sp::ObjectId& id) {
     return text;
 }
 
-using Ring = std::pair<std::vector<sp::Point64>, bool>;
-
 // Records read with the GIL released, names already resolved, waiting to become Python
 // objects. names given: values holds names.size() columns of count values, NaN when absent;
 // otherwise each record's measurements are in perRecord.
@@ -104,17 +102,7 @@ struct Batch {
             }
             perRecord.push_back(std::move(own));
         }
-        if (withGeometry) {
-            const sp::Polygon& polygon = record.geometry();
-            std::vector<Ring> rings;
-            const int32_t ringCount = polygon.ringCount();
-            for (int32_t r = 0; r < ringCount; ++r) {
-                std::vector<sp::Point64> points(static_cast<size_t>(polygon.ringPointCount(r)));
-                polygon.ringPoints(r, points.data(), static_cast<int64_t>(points.size()));
-                rings.emplace_back(std::move(points), polygon.ringIsHole(r));
-            }
-            geometry.push_back(std::move(rings));
-        }
+        if (withGeometry) geometry.push_back(ringsOf(record.geometry()));
         ++count;
     }
 
@@ -178,20 +166,7 @@ struct Batch {
         py::object shapes = py::none();
         if (withGeometry) {
             py::list all(n);
-            for (py::ssize_t i = 0; i < n; ++i) {
-                const auto& rings = geometry[static_cast<size_t>(i)];
-                py::list out;
-                for (const Ring& ring : rings) {
-                    const auto pointCount = static_cast<py::ssize_t>(ring.first.size());
-                    py::array_t<int64_t> points({pointCount, static_cast<py::ssize_t>(2)});
-                    for (py::ssize_t p = 0; p < pointCount; ++p) {
-                        points.mutable_at(p, 0) = ring.first[static_cast<size_t>(p)].x;
-                        points.mutable_at(p, 1) = ring.first[static_cast<size_t>(p)].y;
-                    }
-                    out.append(py::make_tuple(points, py::bool_(ring.second)));
-                }
-                all[i] = out;
-            }
+            for (py::ssize_t i = 0; i < n; ++i) all[i] = ringsToPython(geometry[static_cast<size_t>(i)]);
             shapes = all;
         }
         return py::make_tuple(idList, namesOf(layers, layerNames), namesOf(stages, stageNames), box, labelList,
@@ -271,6 +246,31 @@ private:
 };
 
 } // namespace
+
+std::vector<Ring> ringsOf(const slideio::processor::Polygon& polygon) {
+    std::vector<Ring> rings;
+    const int32_t ringCount = polygon.ringCount();
+    for (int32_t r = 0; r < ringCount; ++r) {
+        std::vector<slideio::processor::Point64> points(static_cast<size_t>(polygon.ringPointCount(r)));
+        polygon.ringPoints(r, points.data(), static_cast<int64_t>(points.size()));
+        rings.emplace_back(std::move(points), polygon.ringIsHole(r));
+    }
+    return rings;
+}
+
+py::list ringsToPython(const std::vector<Ring>& rings) {
+    py::list out;
+    for (const Ring& ring : rings) {
+        const auto pointCount = static_cast<py::ssize_t>(ring.first.size());
+        py::array_t<int64_t> points({pointCount, static_cast<py::ssize_t>(2)});
+        for (py::ssize_t p = 0; p < pointCount; ++p) {
+            points.mutable_at(p, 0) = ring.first[static_cast<size_t>(p)].x;
+            points.mutable_at(p, 1) = ring.first[static_cast<size_t>(p)].y;
+        }
+        out.append(py::make_tuple(points, py::bool_(ring.second)));
+    }
+    return out;
+}
 
 void bindObjects(py::module_& m) {
     py::class_<CursorHandle>(m, "_Cursor")

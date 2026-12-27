@@ -2,9 +2,21 @@
 
 #include <pybind11/pybind11.h>
 
+#include <slideio/processor/core/geometry.hpp>
+
 #include <exception>
+#include <utility>
+#include <vector>
 
 namespace py = pybind11;
+
+/// One ring of a polygon outside the library: its points and whether it is a hole.
+using Ring = std::pair<std::vector<slideio::processor::Point64>, bool>;
+
+/// The rings of a polygon, copied. Needs no GIL.
+std::vector<Ring> ringsOf(const slideio::processor::Polygon& polygon);
+/// The rings as a list of (int64 array of shape (n, 2), hole). Call with the GIL held.
+py::list ringsToPython(const std::vector<Ring>& rings);
 
 /// Registers the translator from native exceptions to slideio_processor.errors.
 void bindErrors(py::module_& m);

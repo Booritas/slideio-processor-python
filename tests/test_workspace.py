@@ -20,6 +20,7 @@ from slideio_processor import (
     StageDefinition,
     Workspace,
 )
+from support.imports import point_feature, write_geojson
 
 
 def slide_scene(path):
@@ -434,3 +435,36 @@ def test_describe_closed_refused(blob_slide, tmp_path):
     ws.close()
     with pytest.raises(IoError):
         ws.describe()
+
+
+def test_roi_from_geojson_reads_the_first_polygon(blob_slide, tmp_path):
+    # The top third of blob_slide (its first row of three discs, centred at y = 100 with radius
+    # 40), with a hole in the white between the discs: no disc is cut.
+    outer = [[0, 0], [600, 0], [600, 200], [0, 200], [0, 0]]
+    hole = [[160, 20], [240, 20], [240, 40], [160, 40], [160, 20]]
+    feature = {"type": "Feature", "properties": {},
+               "geometry": {"type": "Polygon", "coordinates": [outer, hole]}}
+    path = write_geojson(tmp_path / "roi.geojson", [point_feature(), feature])
+    rings = Workspace.roi_from_geojson(path)
+    assert [(points.shape, points.dtype, hole) for points, hole in rings] == [((4, 2), numpy.dtype("int64"), False),
+                                                                             ((4, 2), numpy.dtype("int64"), True)]
+    assert rings[0][0].tolist() == outer[:4]
+    assert rings[1][0].tolist() == hole[:4]
+    spec = (PipelineSpec(polygon=rings)
+            .add("pixel.colour_convert", **{"from": "Rgb", "to": "Grey"})
+            .add("pixel.threshold_fixed", value=128.0, direction="Below")
+            .add("segment.connected_components"))
+    with Workspace.create(tmp_path / "ws", blob_slide) as ws:
+        ws.declare_layer("nuclei")
+        ws.declare_stage(StageDefinition("nuclei", spec, writes_layers=("nuclei",)))
+        assert ws.run_stage("nuclei").objects_written == 3
+
+
+def test_roi_from_geojson_errors(tmp_path):
+    path = write_geojson(tmp_path / "none.geojson", [point_feature()])
+    with pytest.raises(InvalidArgumentError, match="no polygon"):
+        Workspace.roi_from_geojson(path)
+    with pytest.raises(IoError):
+        Workspace.roi_from_geojson(tmp_path / "missing.geojson")
+    with pytest.raises(TypeError, match="^Workspace: "):
+        Workspace.roi_from_geojson(3)

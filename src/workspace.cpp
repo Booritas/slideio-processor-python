@@ -11,6 +11,7 @@
 #include <slideio/processor/core/error.hpp>
 #include <slideio/processor/core/ids.hpp>
 #include <slideio/processor/run/workspace_summary.hpp>
+#include <slideio/processor/storage/geojson_import.hpp>
 #include <slideio/processor/storage/layer_registry.hpp>
 #include <slideio/processor/storage/object_store.hpp>
 #include <slideio/processor/storage/raster_store.hpp>
@@ -196,6 +197,18 @@ WorkspaceHolder holderOf(sp::WorkspacePtr workspace) {
 
 void bindWorkspace(py::module_& m) {
     using Release = py::call_guard<py::gil_scoped_release>;
+
+    m.def(
+        "_roi_from_geojson",
+        [](const std::string& path) {
+            std::vector<Ring> rings;
+            {
+                py::gil_scoped_release release;
+                rings = ringsOf(sp::importRoiPolygon(path.c_str()));
+            }
+            return ringsToPython(rings);
+        },
+        py::arg("path"));
 
     py::class_<sp::Workspace, WorkspaceHolder>(m, "_Workspace")
         .def_static(
