@@ -49,7 +49,8 @@ struct Snapshot {
     bool deterministic = true;
     int32_t maxConcurrency = 0; // 0: unlimited
     std::map<std::string, Kind> kinds;
-    // One per declared key, in the class's order; a LABELS class adds "targetLayer" last.
+    // One per declared key, in the class's order, then "version" and, for a LABELS class,
+    // "targetLayer": every key check() accepts.
     std::vector<sp::ParameterDescriptor> descriptors;
     sp::DataType outputType = sp::DataType::Float32;
     int32_t outputPlanes = 1;
@@ -536,6 +537,10 @@ SnapshotPtr toSnapshot(const py::handle& cls, const py::dict& d) {
         s->kinds[key] = kind;
         s->descriptors.push_back(toDescriptor(key, kind, declared));
     }
+    const char* const versions[] = {s->version.c_str()};
+    s->descriptors.push_back(sp::ParameterDescriptor::enumeration("version", versions, 1)
+                                 .required()
+                                 .description("The class's version; a stage must carry it."));
     if (s->labels) {
         s->descriptors.push_back(sp::ParameterDescriptor::layerBinding("targetLayer").defaultText(""));
     }

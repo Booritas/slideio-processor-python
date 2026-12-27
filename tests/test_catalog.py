@@ -7,10 +7,13 @@ from slideio_processor import (
     Operation,
     Output,
     Parameter,
+    PipelineFile,
+    SlideRun,
     catalog,
     describe,
     registered_operations,
 )
+from support.pipelines import one_stage_pipeline
 
 _KEYS = ["name", "description", "arity", "supportedTypes", "requiresUniformTypes", "halo", "producesObjects",
          "isDeterministic", "origin", "correctnessReference", "complexityNote", "outputPlaneCount", "figuresFor",
@@ -54,7 +57,7 @@ def test_describe_is_plain_json():
     assert json.loads(text) == describe("pixel.threshold_fixed")
 
 
-def test_python_operation_describes_its_declarations():
+def test_python_operation_describes_its_declarations(blob_slide, tmp_path):
     class Described(Operation):
         name = "test.catalog_described"
         version = "2"
@@ -77,7 +80,7 @@ def test_python_operation_describes_its_declarations():
     assert entry["origin"].startswith(__name__ + ":")
     assert entry["producesObjects"] is False
     properties = entry["parameters"]["properties"]
-    assert list(properties) == ["scale", "offset", "mode", "flag", "weights", "label"]
+    assert list(properties) == ["scale", "offset", "mode", "flag", "weights", "label", "version"]
     assert properties["scale"] == {"type": "number", "default": 1.5, "minimum": 0, "maximum": 10,
                                    "description": "Multiplier."}
     assert properties["offset"] == {"type": "integer", "default": 2}
@@ -87,7 +90,17 @@ def test_python_operation_describes_its_declarations():
     assert properties["weights"] == {"type": "array", "items": {"type": "number"}, "default": [1.0, 2.0],
                                      "description": "Per plane."}
     assert properties["label"] == {"type": "string", "default": "x"}
-    assert entry["parameters"]["required"] == []
+    assert properties["version"] == {"type": "string", "enum": ["2"],
+                                     "description": "The class's version; a stage must carry it."}
+    assert entry["parameters"]["required"] == ["version"]
+
+    # A stage built from the schema alone is one the operation accepts.
+    stage = {key: schema["default"] for key, schema in properties.items() if "default" in schema}
+    stage["version"] = "2"
+    assert stage == Described.stage_parameters()
+    text = one_stage_pipeline(Described.name, stage, writes_raster="r")
+    result = SlideRun(PipelineFile.from_json(text), blob_slide, tmp_path / "ws", tmp_path / "out").run()
+    assert result.stages[0].ran
 
 
 def test_labels_operation_describes_target_layer():
@@ -99,8 +112,10 @@ def test_labels_operation_describes_target_layer():
         def apply(self, tile, context):
             return numpy.zeros(tile.shape[:2], numpy.int32)
 
-    properties = describe(Labels.name)["parameters"]["properties"]
-    assert list(properties) == ["targetLayer"]
+    schema = describe(Labels.name)["parameters"]
+    properties = schema["properties"]
+    assert list(properties) == ["version", "targetLayer"]
+    assert schema["required"] == ["version"]
     assert properties["targetLayer"] == {"type": "string", "x-kind": "layerBinding", "default": ""}
 
 
@@ -112,4 +127,4 @@ def test_redefinition_changes_the_description():
     type("Second", (Operation,), dict(body, description="second", parameters={"k": 1}))
     entry = describe("test.catalog_redefined")
     assert entry["description"] == "second"
-    assert list(entry["parameters"]["properties"]) == ["k"]
+    assert list(entry["parameters"]["properties"]) == ["k", "version"]
