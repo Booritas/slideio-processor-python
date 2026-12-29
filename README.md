@@ -478,8 +478,9 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
 - **Groups.** `group_by` is `None`, `"label"` (the producing stage's label),
   `("labels_of", stage)`, `"parent"` or `("regions_of", layer)`. With `"regions_of"` an object
   belongs to the regions that hold its anchor pixel, and `regions` (an `ObjectQuery`) narrows
-  which objects of the layer are regions. `include_ungrouped=False` leaves out the objects in
-  no group. An object contributes its whole area to its region, so `area_fraction` can
+  which objects of the layer are regions; it may not set `include_in_flight`, because the
+  selection's visibility applies to the regions too. `include_ungrouped=False` leaves out
+  the objects in no group. An object contributes its whole area to its region, so `area_fraction` can
   exceed 1 under `"regions_of"`.
 - **The dict.** The library's JSON: `measurement`, `assertedBy`, `groupBy`, `statistics`,
   `areaUnit` and `densityUnit` (when the workspace has a pixel size) and `groups`. A group has
@@ -487,8 +488,8 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   `count`, `measured` and, as asked for, `sum`, `mean`, `stdDev`, `min`, `max`,
   `percentiles` (`[{"p", "value"}]`), `histogram` (`edges`, `counts`, `below`, `above`),
   `areaSquareMicrometres`, `densityPerSquareMillimetre` and `areaFraction`. A figure that is
-  undefined is left out. For example, with `group_by=("regions_of", "regions")` and
-  `statistics=("count", "density")`:
+  undefined is left out. With `group_by=("regions_of", "regions")` and
+  `statistics=("count", "density")` the dict is:
 
   ```python
   {"groupBy": "RegionsOf", "statistics": ["Count", "Density"],
@@ -498,8 +499,8 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
                "densityPerSquareMillimetre": 25.0}]}
   ```
 
-  A `measurement` name that no object carries is not an error: `measured` is 0, `sum` is 0, and
-  there is no mean, deviation, extreme or percentile.
+  A `measurement` name that no object carries is not an error: `measured` is 0, `sum` is 0, a
+  histogram asked for has zero counts, and there is no mean, deviation, extreme or percentile.
 - **Asserted values.** `asserted_by=stage` reads the measurement as that stage asserted it,
   such as `class` of a classifier or `<prefix>.h_score` of a score stage, which records and
   DataFrames do not carry.

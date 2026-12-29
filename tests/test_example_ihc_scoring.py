@@ -97,10 +97,6 @@ def test_pixel_size_warning_matches(example, tmp_path, capsys):
     nucleus = example.nucleus
     assert example.resolve_pixel_size is nucleus.resolve_pixel_size
     assert example.open_or_create_workspace is nucleus.open_or_create_workspace
-    with open(nucleus.__file__, encoding="utf-8") as f:
-        source = f.read()
-    assert 'print(f"the slide reports {what}: assuming {ASSUMED_PIXEL_UM} um; "' in source
-    assert 'f"pass --pixel-size-um to set it"' in source
 
     path = tmp_path / "plain.png"
     Image.new("RGB", (600, 600), (255, 255, 255)).save(path)
