@@ -238,12 +238,14 @@ def test_score_summary_figures(classified_workspace):
     # mean bin 15 / 6 = 2.5 -> floor(3.0) = 3 -> 7.
     assert s["positivity"] == pytest.approx(6 / 9) and s["hScore"] == pytest.approx(1500 / 9) and s["allred"] == 7.0
     assert s["bins"] == 4 and s["positiveFrom"] == 1 and s["minimumCells"] == 1
+    assert (s["classifier"], s["classMeasurement"]) == ("classify", "class")
 
 
 def test_score_summary_before_the_classifier_ran(nuclei_workspace):
     nuclei_workspace.declare_stage(_classify())
     s = nuclei_workspace.score_summary(layer="nuclei", classes="classify", bins=4)
     assert (s["cells"], s["unclassified"]) == (0, 9)
+    assert s["classifier"] == "classify"
     assert "positivity" not in s and "hScore" not in s and "allred" not in s
 
 
@@ -257,6 +259,9 @@ def test_score_summary_before_the_classifier_ran(nuclei_workspace):
     (dict(bins=4.0), TypeError, "4.0"),
     (dict(bins=2**40), InvalidArgumentError, str(2**40)),
     (dict(positive_from=True), TypeError, "True"),
+    (dict(bins=2), InvalidArgumentError, 'bins is 2 but stage "classify" produces 4 bins'),
+    (dict(class_measurement="grade"), InvalidArgumentError,
+     'classMeasurement is "grade" but stage "classify" asserts "class"'),
 ])
 def test_score_summary_refusals(classified_workspace, arguments, error, named):
     call = {"classes": "classify", "bins": 4, **arguments}

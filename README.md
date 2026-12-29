@@ -506,9 +506,11 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   DataFrames do not carry.
 - **Scores.** `score_summary(..., classes=stage, bins=2 or 4)` counts the selected cells by
   the `class_measurement` (default `"class"`) the stage asserted; bins from `positive_from` up
-  are positive. It returns `bins`, `positiveFrom`, `minimumCells`, `cells`, `unclassified`,
-  `counts`, `positive` and, when there is a classified cell, `positivity`, `hScore` and
-  `allred` (the last two with four bins only). Before the stage has completed, every cell is
+  are positive. A `bins` or `class_measurement` that a `threshold_classes` classifier does not
+  produce is refused. It returns `bins`, `positiveFrom`, `minimumCells`, `cells`,
+  `unclassified`, `counts`, `positive`, `classifier` and `classMeasurement` (the stage and
+  measurement read) and, when there is a classified cell, `positivity`, `hScore` and `allred`
+  (the last two with four bins only). Before the stage has completed, every cell is
   unclassified.
 - **Integrated intensity.** The measurement kind `IntensityIntegrated`, which a segmenter or
   `measure.intensity` records only when `measurements` names it, is the sum of the samples

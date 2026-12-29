@@ -1,7 +1,7 @@
 // Summaries of a _Workspace's objects by name: _summarise (the library's aggregate()) and
-// _score_summary (scoreSummary()), each returning the library's JSON text, and _layer_names for
-// the layer ids a summary's object keys carry. The arguments are checked in Python
-// (_aggregates.py). Every call that reaches the store runs with the GIL released, name
+// _score_summary (Workspace::scoreSummary()), each returning the library's JSON text, and
+// _layer_names for the layer ids a summary's object keys carry. The arguments are checked in
+// Python (_aggregates.py). Every call that reaches the store runs with the GIL released, name
 // resolution included.
 #include "bindings.hpp"
 #include "python_runtime.hpp"
@@ -103,8 +103,8 @@ std::string scoreSummary(const WorkspaceHolder& workspace, const py::tuple& quer
     const QueryArgs args = queryArgsOf(query);
     py::gil_scoped_release release;
     const sp::ObjectQuery cells = buildQuery(*workspace, args);
-    const sp::ScoreSummary summary = sp::scoreSummary(*workspace->store(), cells, stageNamed(*workspace, classes),
-                                                      bins, positiveFrom, classMeasurement.c_str());
+    const sp::ScoreSummary summary = workspace->scoreSummary(cells, stageNamed(*workspace, classes), bins,
+                                                             positiveFrom, classMeasurement.c_str());
     return readLibraryText(
         [&summary](char* buffer, int32_t capacity) { return summary.toJson(buffer, capacity); });
 }

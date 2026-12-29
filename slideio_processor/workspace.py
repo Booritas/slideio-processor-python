@@ -596,10 +596,12 @@ class Workspace:
                       positive_from: int = 1, class_measurement: str = "class", **filters) -> dict:
         """The positivity, H-score and Allred figures over the cells the query selects,
         classified by the stage classes: its assertions of class_measurement are the bins, 0 to
-        bins - 1, with bins 2 or 4 and the positive ones from positive_from up. Returns the
-        library's JSON parsed: bins, positiveFrom, minimumCells, cells, unclassified, counts,
-        positive, positivity, hScore and allred, the last three only when there is a classified
-        cell (hScore and allred only with four bins)."""
+        bins - 1, with bins 2 or 4 and the positive ones from positive_from up. A bins or
+        class_measurement that a threshold_classes classifier does not produce is refused.
+        Returns the library's JSON parsed: bins, positiveFrom, minimumCells, cells,
+        unclassified, counts, positive, positivity, hScore and allred, the last three only when
+        there is a classified cell (hScore and allred only with four bins), and classifier and
+        classMeasurement, the stage and measurement read."""
         handle = self._handle()
         return _aggregates.score_summary(handle, _objects.query_of(query, filters), classes, bins, positive_from,
                                          class_measurement)
