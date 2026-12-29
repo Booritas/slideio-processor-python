@@ -260,7 +260,7 @@ class PipelineSpec:
         data["operations"] = []
         self._data = data
 
-    def add(self, operation, **parameters) -> "PipelineSpec":
+    def add(self, operation, /, **parameters) -> "PipelineSpec":
         """Appends an operation: a catalog name with its parameters, or an Operation
         subclass, whose stage_parameters(**parameters) (its defaults, the values given and
         "version") become the parameters. Parameter values are bool, int, float, str or a

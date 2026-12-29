@@ -1,0 +1,266 @@
+"""IHC scoring of an H-DAB whole-slide image with slideio-processor.
+
+Runs five stages in one workspace, all from the library's built-in operations:
+
+  tissue    segment.tissue_detect at a coarse level, as in nucleus_segmentation.py
+  nuclei    at full resolution, restricted to the tissue: the H&E chain of
+            nucleus_segmentation.py, with the colours separated into hematoxylin and DAB and
+            the two added, so that a nucleus stained with DAB alone is found too
+  cells     segment.expand_cells grows each nucleus by --cell-radius-um, and measures the
+            nucleus, the cytoplasm and the whole cell on the hematoxylin and DAB planes
+  classify  object.threshold_classes: each cell is negative, weak, moderate or strong by the
+            mean DAB optical density of its --compartment and the three --cutoffs
+  score     object.score: cells, positive cells, positivity, H-score and Allred score of
+            each tissue region
+
+and writes:
+
+  <out>/cells.geojson      the cells as polygons (level-0 pixel coordinates)
+  <out>/cells.csv          one row per cell with its measurements
+  <out>/tissue.csv         one row per tissue region with its scores (<prefix>.*)
+  <out>/ihc_pipeline.json  the stages and the exports as a pipeline file
+
+The default cut-offs are a starting point, not a validated threshold: calibrate them per
+marker, scanner and staining protocol. See ihc_scoring.md.
+
+Example:
+    python ihc_scoring.py slide.svs --workspace ws --out out --roi 2200,4500,1000,1000
+
+Slide paths and the slide id end up in logs and export files; keep them in storage covered
+by the deployment's HIPAA Security Rule and GDPR controls, and choose a --slide-id that is
+not patient-identifying.
+"""
+
+import argparse
+import importlib.util
+import math
+import os
+import sys
+
+import slideio
+from slideio_processor import (Configuration, ExportSpec, LayerRasterContent, ObjectQuery,
+                               ObjectRule, PipelineFile, PipelineSpec, StageDefinition,
+                               Workspace)
+
+
+def _sibling(name):
+    """The example script name.py next to this one, imported by path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name + "_example", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+nucleus = _sibling("nucleus_segmentation")
+
+# Hematoxylin and DAB absorbance vectors (Ruifrok and Johnston 2001): plane 0, plane 1.
+HDAB = [0.650, 0.704, 0.286, 0.268, 0.570, 0.776]
+DECONVOLUTION = {"vectors": HDAB, "stainName0": "Hematoxylin", "stainName1": "DAB"}
+
+TISSUE = nucleus.TISSUE
+NUCLEI = nucleus.NUCLEI
+CELLS = "cells"
+CLASSIFY = "classify"
+SCORE = "score"
+CLASSES = ["negative", "weak", "moderate", "strong"]
+DEFAULT_CUTOFFS = (0.15, 0.4, 0.7)
+COMPARTMENTS = ("nucleus", "cytoplasm", "cell")
+# The standard measurements and PlaneMean, which records <compartment>.plane.<i>.mean.
+CELL_MEASUREMENTS = ("Area,Perimeter,Centroid,BoundingBox,IntensityMean,IntensityStdDev,"
+                     "IntensityMin,IntensityMax,Shape,PlaneMean")
+
+
+def nuclei_stage(roi, pixel_um, args, threshold):
+    """The H&E nuclei stage of nucleus_segmentation.py on hematoxylin plus DAB. A positive
+    nucleus can hold so much DAB that no hematoxylin is left to see, so the hematoxylin plane
+    alone would miss the very cells the score counts. pixel.math adds the DAB plane to both:
+    plane 0, which the watershed floods, becomes their sum."""
+    stage = nucleus.nuclei_stage(roi, pixel_um, args, "brightfield", threshold=threshold)
+    spec = PipelineSpec(analysis_level=0, roi=roi)
+    for name, parameters in stage.pipeline.operations:
+        if name != "pixel.stain_deconvolution":
+            spec.add(name, **parameters)
+            continue
+        spec.add(name, **DECONVOLUTION)
+        spec.add("pixel.math", operation="Add", operand="Plane", plane=1)
+    return StageDefinition(NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=TISSUE)
+
+
+def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um):
+    spec = (PipelineSpec(analysis_level=0, roi=roi)
+            .add("pixel.stain_deconvolution", **DECONVOLUTION)
+            .add("segment.expand_cells", nuclei=NUCLEI,
+                 radiusPx=max(1, round(cell_radius_um / pixel_um)),
+                 # A nucleus above this gets no cell; the nuclei stage keeps none wider.
+                 maximumNucleusSizePx=max(2, math.ceil(max_nucleus_size_um / pixel_um)),
+                 targetLayer=CELLS, measurements=CELL_MEASUREMENTS))
+    return StageDefinition(
+        CELLS, spec, writes_layers=(CELLS,), restrict_to_layer=TISSUE,
+        reads_layers_as_raster={NUCLEI: (NUCLEI, LayerRasterContent.OBJECT_ANCHOR)})
+
+
+def classify_stage(compartment, cutoffs):
+    # Plane 1 of the deconvolution is DAB.
+    rule = ObjectRule.threshold_classes(f"{compartment}.plane.1.mean", cutoffs, CLASSES)
+    return StageDefinition(CLASSIFY, selects_objects=ObjectQuery(layer=CELLS), object_rule=rule)
+
+
+def score_stage(prefix):
+    return StageDefinition(SCORE, selects_objects=ObjectQuery(layer=TISSUE),
+                           depends_on=(CLASSIFY,), reads_layers=(CELLS,),
+                           object_rule=ObjectRule.score(CELLS, CLASSIFY, len(CLASSES), prefix))
+
+
+def _cutoffs(text):
+    try:
+        values = [float(v) for v in text.split(",")]
+    except ValueError:
+        values = []
+    if (len(values) != len(CLASSES) - 1 or not all(math.isfinite(v) for v in values)
+            or not values[0] < values[1] < values[2]):
+        raise argparse.ArgumentTypeError(f"must be three ascending numbers a,b,c, got {text!r}")
+    return values
+
+
+def _positive(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be positive and finite, got {text}")
+    return value
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("slide", help="H-DAB stained brightfield (RGB) slide file")
+    parser.add_argument("--driver", help="SlideIO driver (default: from the file extension)")
+    parser.add_argument("--scene", type=int, default=0, help="scene index (default 0)")
+    parser.add_argument("--workspace", required=True,
+                        help="workspace directory; created when missing, reused when it exists")
+    parser.add_argument("--out", required=True, help="output directory")
+    parser.add_argument("--roi", help="x,y,width,height in level-0 pixels (default: all the tissue)")
+    parser.add_argument("--pixel-size-um", type=_positive,
+                        help="level-0 pixel width in micrometres (default: the slide's, or "
+                             f"{nucleus.ASSUMED_PIXEL_UM} when it reports none or an "
+                             "implausible one)")
+    parser.add_argument("--slide-id", default="",
+                        help="id written in the exports (default none); not patient-identifying")
+    parser.add_argument("--cutoffs", type=_cutoffs, default=list(DEFAULT_CUTOFFS),
+                        help="three DAB optical-density cut-offs a,b,c between negative, weak, "
+                             "moderate and strong (default 0.15,0.4,0.7)")
+    parser.add_argument("--compartment", choices=COMPARTMENTS, default="nucleus",
+                        help="where the DAB is read (default %(default)s)")
+    parser.add_argument("--cell-radius-um", type=_positive, default=3.0,
+                        help="how far a cell reaches beyond its nucleus (default %(default)s um)")
+    parser.add_argument("--prefix", default="ki67",
+                        help="prefix of the score columns of tissue.csv (default %(default)s)")
+    parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
+                        help="how the threshold of the nuclei is set (default "
+                             "multi-otsu; see nucleus_segmentation.md)")
+    parser.add_argument("--hematoxylin-threshold", type=float,
+                        help="a fixed cut-off for a nucleus pixel, in the optical density of "
+                             "hematoxylin plus DAB, selecting --threshold-method fixed")
+    parser.add_argument("--nucleus-diameter-um", type=_positive, default=3.0,
+                        help="diameter of the smaller nuclei to find (default %(default)s um)")
+    return parser
+
+
+def nucleus_arguments(args):
+    """The nucleus example's arguments: its defaults, with the forwarded options."""
+    forwarded = nucleus.build_parser().parse_args(["-", "--workspace", "-", "--out", "-"])
+    for name in ("threshold_method", "hematoxylin_threshold", "nucleus_diameter_um"):
+        setattr(forwarded, name, getattr(args, name))
+    return forwarded
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+
+    slide = slideio.open_slide(args.slide, args.driver or nucleus.driver_for(args.slide))
+    scene = slide.get_scene(args.scene)
+    if scene.num_channels != 3:
+        raise SystemExit(f"IHC scoring needs an RGB scene; this one has {scene.num_channels} "
+                         f"channel(s)")
+    roi = nucleus.parse_roi(args.roi) if args.roi else None
+
+    pixel_um = args.pixel_size_um
+    if pixel_um is None:
+        pixel_um = nucleus.pixel_size_um(scene)
+        if pixel_um is None:
+            print(f"the slide reports no plausible pixel size: assuming "
+                  f"{nucleus.ASSUMED_PIXEL_UM} um; pass --pixel-size-um to set it", file=sys.stderr)
+            pixel_um = nucleus.ASSUMED_PIXEL_UM
+    override = nucleus.workspace_pixel_size(scene, pixel_um)
+    print(f"pixel size: {pixel_um:g} um ({'override' if override is not None else 'from the slide'})",
+          flush=True)
+
+    nuclei_args = nucleus_arguments(args)
+    threshold = nucleus.resolve_threshold(nuclei_args, "brightfield",
+                                          str(scene.get_channel_data_type(0)), pixel_um)
+    print(f"threshold: {nucleus.describe_threshold(*threshold)}", flush=True)
+    tissue_minimum = nucleus.tissue_minimum_px(pixel_um, scene.rect[2], scene.rect[3])
+    definitions = [
+        nucleus.tissue_stage(nucleus.coarse_level(scene, 32.0), "brightfield", tissue_minimum),
+        nuclei_stage(roi, pixel_um, nuclei_args, threshold),
+        cells_stage(roi, pixel_um, args.cell_radius_um, nuclei_args.max_nucleus_size_um),
+        classify_stage(args.compartment, args.cutoffs),
+        score_stage(args.prefix),
+    ]
+    halo = nucleus.chain_halo_px(pixel_um, nuclei_args, "brightfield", threshold)
+    tile = nucleus.tile_size_px(halo)
+    print(f"tile: {tile} px (nuclei chain halo {halo} px)", flush=True)
+    configuration = Configuration(tile_size=(tile, tile), tile_size_from_slide=False)
+
+    if os.path.isdir(args.workspace) and os.listdir(args.workspace):
+        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
+                            configuration=configuration, pixel_size_um=override)
+    else:
+        ws = Workspace.create(args.workspace, scene, scene=args.scene,
+                              configuration=configuration, pixel_size_um=override)
+
+    with ws:
+        if override is None and ws.pixel_size_overridden:
+            ws.clear_pixel_size()      # an earlier run's override must not reach these exports
+        ws.declare_layer(TISSUE)
+        ws.declare_layer(CELLS, parent=TISSUE)
+        ws.declare_layer(NUCLEI, parent=CELLS)
+        # Unchanged parameters keep an earlier run; changed ones replace the stage and mark
+        # it, and the stages after it, stale.
+        for definition in definitions:
+            ws.declare_stage(definition)
+        for definition in definitions:
+            nucleus.run_if_needed(ws, definition.name)
+            if definition.name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
+                print("no tissue found: the later stages read nothing outside the tissue regions; "
+                      "check --pixel-size-um", file=sys.stderr, flush=True)
+
+        groups = ws.summarise(layer=CELLS, group_by=("labels_of", CLASSIFY))["groups"]
+        counts = {group["key"]["label"]: group["count"] for group in groups if group["key"]}
+        for label in CLASSES:
+            print(f"{label}: {counts.get(label, 0)} cells")
+        scores = ws.score_summary(layer=CELLS, classes=CLASSIFY, bins=len(CLASSES))
+        print(f"cells: {scores['cells']}")
+        print(f"positive: {scores['positive']}")
+        if "positivity" in scores:
+            print(f"positivity: {scores['positivity']:.1%}")
+            print(f"h_score: {scores['hScore']:.1f}")
+            print(f"allred: {scores['allred']:g}")
+
+        os.makedirs(args.out, exist_ok=True)
+        exports = [ExportSpec.geojson("cells.geojson", CELLS), ExportSpec.csv("cells.csv", CELLS),
+                   ExportSpec.csv("tissue.csv", TISSUE)]
+        ws.export(exports, args.out, slide_id=args.slide_id)
+        pipeline = PipelineFile.from_workspace(ws)
+        for spec in exports:
+            pipeline = pipeline.add_export(spec)
+        with open(os.path.join(args.out, "ihc_pipeline.json"), "w", encoding="utf-8") as f:
+            f.write(pipeline.to_json())
+        print(f"wrote {args.out}/cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json")
+    return scores
+
+
+if __name__ == "__main__":
+    main()

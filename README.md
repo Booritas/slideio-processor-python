@@ -74,6 +74,12 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   --roi 2200,4500,1000,1000 --overlay`
   The manual, [`nucleus_segmentation.md`](examples/nucleus_segmentation.md), covers the
   threshold methods, the size options, the outputs and troubleshooting.
+- [`ihc_scoring.py`](examples/ihc_scoring.py): scores an H-DAB (IHC) slide: nuclei, cells grown
+  from them, a DAB class per cell, and positivity, H-score and Allred score per tissue region and
+  for the slide. The default cut-offs need calibrating per marker, scanner and protocol.
+  `python ihc_scoring.py slide.svs --workspace ws --out out --roi 2200,4500,1000,1000`
+  The manual, [`ihc_scoring.md`](examples/ihc_scoring.md), covers the stages, the cut-offs, the
+  outputs and troubleshooting.
 
 Each script's docstring explains its parameters; `--help` lists them.
 

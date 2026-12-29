@@ -1,0 +1,88 @@
+"""examples/ihc_scoring.py on a synthetic H-DAB picture."""
+import csv
+import importlib.util
+import os
+
+import pytest
+
+from slideio_processor import Workspace
+
+_EXAMPLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "examples", "ihc_scoring.py")
+
+
+@pytest.fixture(scope="module")
+def example():
+    spec = importlib.util.spec_from_file_location("ihc_scoring_example", _EXAMPLE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def ihc_slide(tmp_path):
+    """A 600x600 RGB PNG: white, a pale 500x500 tissue square and 25 nuclei of radius 6 px
+    on a 5x5 grid: the 13 with i + j even blue (hematoxylin), the 12 others brown (DAB)."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (600, 600), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 50, 549, 549), fill=(240, 190, 215))
+    for i in range(5):
+        for j in range(5):
+            cx, cy = 100 + 100 * i, 100 + 100 * j
+            fill = (70, 40, 120) if (i + j) % 2 == 0 else (110, 60, 20)
+            draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=fill)
+    path = tmp_path / "ihc.png"
+    image.save(path)
+    return path
+
+
+def _argv(slide, tmp_path, *more):
+    return [str(slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--pixel-size-um", "1.0", *more]
+
+
+def test_runs_end_to_end_and_scores(example, ihc_slide, tmp_path):
+    summary = example.main(_argv(ihc_slide, tmp_path))
+    assert summary["cells"] == 25 and summary["unclassified"] == 0 and summary["positive"] == 12
+    assert 0 < summary["positivity"] < 1 and "hScore" in summary and "allred" in summary
+    for name in ("cells.geojson", "cells.csv", "tissue.csv", "ihc_pipeline.json"):
+        assert (tmp_path / "out" / name).exists()
+
+
+def test_tissue_csv_carries_the_scores(example, ihc_slide, tmp_path):
+    example.main(_argv(ihc_slide, tmp_path))
+    with open(tmp_path / "out" / "tissue.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+    assert len(rows) == 1
+    assert float(rows[0]["score/ki67.cells"]) == 25 and float(rows[0]["score/ki67.positive"]) == 12
+
+
+def test_rerun_with_new_cutoffs_rescores_only(example, ihc_slide, tmp_path, capsys):
+    example.main(_argv(ihc_slide, tmp_path))
+    capsys.readouterr()
+    summary = example.main(_argv(ihc_slide, tmp_path, "--cutoffs", "5,6,7"))
+    out = capsys.readouterr().out
+    for stage in ("tissue", "nuclei", "cells"):
+        assert f"stage {stage}: up to date" in out
+    assert "stage classify: up to date" not in out and "stage score: up to date" not in out
+    assert summary["positive"] == 0 and summary["counts"] == [25, 0, 0, 0]
+
+
+def test_counts_follow_the_stage(example, ihc_slide, tmp_path):
+    example.main(_argv(ihc_slide, tmp_path))
+    with Workspace.open(tmp_path / "ws") as ws:
+        groups = ws.summarise(layer="cells", group_by=("labels_of", "classify"))["groups"]
+    counts = {group["key"]["label"]: group["count"] for group in groups}
+    assert sum(counts.values()) == 25 and counts["negative"] == 13
+
+
+def test_refuses_a_non_rgb_scene(example, tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "grey.png"
+    Image.new("L", (64, 64), 128).save(path)
+    with pytest.raises(SystemExit, match="RGB"):
+        example.main(_argv(path, tmp_path))
+    assert not (tmp_path / "ws").exists()

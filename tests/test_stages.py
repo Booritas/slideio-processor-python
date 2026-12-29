@@ -53,6 +53,11 @@ def test_spec_bad_parameter_type():
         PipelineSpec().add("pixel.threshold_fixed", value=object())
 
 
+def test_spec_add_takes_a_parameter_named_operation():
+    spec = PipelineSpec().add("pixel.math", operation="Add", operand="Plane", plane=1)
+    assert spec.operations == [("pixel.math", {"operation": "Add", "operand": "Plane", "plane": 1})]
+
+
 def test_spec_bad_roi():
     with pytest.raises(InvalidArgumentError):
         PipelineSpec(roi=(0, 0, -1, 5))
