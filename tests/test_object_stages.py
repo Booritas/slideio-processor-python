@@ -192,9 +192,18 @@ def test_huge_int_refusal_names_the_key():
     for bad in (big, [big]):
         with pytest.raises(InvalidArgumentError, match="^ObjectRule: parameter 'a' ") as info:
             ObjectRule("o", {"a": bad})
-        assert "int" in str(info.value) and "ValueError" not in str(info.value)
+        assert "too long to show" in str(info.value)
     with pytest.raises(InvalidArgumentError, match="^ObjectRule: parameter 'a' "):
         ObjectRule("o", {"a": Fraction(10**400)})
+    for build, named in (
+            (lambda: ObjectRule.threshold_classes("m", big, ["a", "b"]), "parameter 'cutoffs'"),
+            (lambda: ObjectRule.threshold_classes("m", [1], [big]), "parameter 'classes'"),
+            (lambda: ObjectRule.score("cells", "classify", [big], "k"), "parameter 'bins'"),
+            (lambda: ObjectRule(big, {}), "the rule name"),
+            (lambda: ObjectRule("o", big), "parameters")):
+        with pytest.raises(TypeError, match=f"^ObjectRule: .*{named}") as info:
+            build()
+        assert "too long to show" in str(info.value)
 
 
 def test_object_rule_is_hashable():

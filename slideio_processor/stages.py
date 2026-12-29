@@ -68,7 +68,7 @@ def _describe(value):
     try:
         return repr(value)
     except ValueError:
-        return f"a {type(value).__name__} too long to show"
+        return f"a value of type {type(value).__name__} too long to show"
 
 
 def _parameter(key, value):
@@ -463,7 +463,7 @@ def _stage_query(query, where):
 
 def _rule_text(value, what):
     if not isinstance(value, str):
-        raise TypeError(f"ObjectRule: {what} must be a str, got {value!r}")
+        raise TypeError(f"ObjectRule: {what} must be a str, got {_describe(value)}")
     try:
         return _text(value, what)
     except (TypeError, InvalidArgumentError) as error:
@@ -472,7 +472,7 @@ def _rule_text(value, what):
 
 def _rule_int(key, value):
     if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise TypeError(f"ObjectRule: parameter {key!r} must be an int, got {value!r}")
+        raise TypeError(f"ObjectRule: parameter {key!r} must be an int, got {_describe(value)}")
     return value
 
 
@@ -486,9 +486,9 @@ def _rule_list(key, value, kind, what):
         else:
             for item in items:
                 if isinstance(item, bool) or not isinstance(item, kind):
-                    raise TypeError(f"ObjectRule: parameter {key!r} holds a list with a non-{what} {item!r}")
+                    raise TypeError(f"ObjectRule: parameter {key!r} holds a list with a non-{what} {_describe(item)}")
             return items
-    raise TypeError(f"ObjectRule: parameter {key!r} must be a list of {what}s, got {value!r}")
+    raise TypeError(f"ObjectRule: parameter {key!r} must be a list of {what}s, got {_describe(value)}")
 
 
 def _rule_parameter(key, value):
@@ -524,7 +524,7 @@ class ObjectRule:
         if not self.name:
             raise InvalidArgumentError("ObjectRule: the rule name is empty")
         if not isinstance(self.parameters, Mapping):
-            raise TypeError(f"ObjectRule: parameters must be a mapping, got {self.parameters!r}")
+            raise TypeError(f"ObjectRule: parameters must be a mapping, got {_describe(self.parameters)}")
         converted = {}
         for key, value in self.parameters.items():
             key = _rule_text(key, "a parameter name")
