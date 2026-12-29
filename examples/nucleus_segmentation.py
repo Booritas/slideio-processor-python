@@ -41,10 +41,10 @@ from the library's built-in operations:
   three stages that share the smoothed stain above: nuclei_mask (the threshold and the
   clean-up, as objects), nuclei_seeds (pixel.blob_response, then segment.local_maxima above
   --seed-floor: one pixel per seed) and nuclei (the stain inside the mask, pixel.math, flooded
-  from the seeds by segment.watershed). Two touching nuclei are then cut along the intensity
-  valley between them, also where their joint outline shows no dip. Where there is no such
-  valley it gains nothing over the default, --seeds distance. Stained pixels no seed reaches
-  are left out, and the script prints how many.
+  from the seeds by segment.watershed). Where each of two touching nuclei gets its own seed,
+  the cut follows the intensity valley between them. Nuclei whose blob responses merge into
+  one maximum stay one object, including some that --seeds distance splits: compare both on an
+  overlay. Stained pixels no seed reaches are left out, and the script prints how many.
 
 and writes:
 
@@ -843,7 +843,7 @@ def build_parser():
     parser.add_argument("--seeds", choices=("distance", "blob"), default="distance",
                         help="where the watershed's seeds come from: distance (the peaks of the "
                              "distance to the mask's edge) or blob (the peaks of the stain's blob "
-                             "response, which cuts touching nuclei along the intensity valley "
+                             "response, which can cut touching nuclei along the intensity valley "
                              "between them) (default %(default)s)")
     parser.add_argument("--seed-floor", type=_seed_floor,
                         help="with --seeds blob: the blob response a seed must exceed, in optical "

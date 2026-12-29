@@ -697,17 +697,27 @@ def test_distance_mode_definitions_unchanged(example, parse, mode, channel, head
     assert nuclei.writes_layers == (example.NUCLEI,) and nuclei.restrict_to_layer == example.TISSUE
 
 
-def test_tile_follows_the_widest_halo(example, parse):
+def test_stage_halos_by_mode(example, parse):
     args = parse("--seeds", "blob")
     halos = example.stage_halos(0.25, args, "brightfield", _FIXED)
     # nuclei: blur 3, watershed 4 x 60 + 1 (with unreachedForeground Drop).
     assert halos == {example.MASK: 83, example.SEEDS: 69, example.NUCLEI: 244}
-    assert example.tile_size_px(max(halos.values())) == example.tile_size_px(halos[example.NUCLEI])
     distance = parse()
     assert example.stage_halos(0.25, distance, "brightfield", _FIXED) == {
         example.NUCLEI: example.chain_halo_px(0.25, distance, "brightfield", _FIXED)}
     refined = example.stage_halos(0.25, parse("--seeds", "blob", "--refine"), "brightfield", _FIXED)
     assert list(refined) == [example.MASK, example.SEEDS, example.RAW]
+
+
+def test_tile_follows_the_widest_halo(example, large_stained_slide, tmp_path, capsys):
+    """With a 35 um largest nucleus only the nuclei stage's halo asks for a tile below the
+    1024 px maximum: 2048 - 2 x 564."""
+    example.main([str(large_stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+                  "--pixel-size-um", "0.25", "--max-nucleus-size-um", "35", "--seeds", "blob",
+                  "--hematoxylin-threshold", "0.3"])
+    assert ("tile: 920 px (halos: nuclei_mask 163, nuclei_seeds 153, nuclei 564 px)"
+            in capsys.readouterr().out.splitlines())
+    assert example.tile_size_px(163) == example.tile_size_px(153) == 1024
 
 
 def test_blob_halos_match_the_library(example, large_stained_slide, tmp_path, capsys):
