@@ -11,6 +11,7 @@
 #include <slideio/processor/core/error.hpp>
 #include <slideio/processor/core/flow.hpp>
 #include <slideio/processor/core/ids.hpp>
+#include <slideio/processor/pipeline/operation_parameters.hpp>
 #include <slideio/processor/pipeline/pipeline_spec.hpp>
 #include <slideio/processor/storage/layer_registry.hpp>
 #include <slideio/processor/storage/raster_store.hpp>
@@ -85,6 +86,9 @@ struct DefinitionNames {
     std::optional<std::string> importPath;
     int32_t importPolicy = 0;
     std::vector<std::pair<int64_t, std::string>> labelValues;
+    // Set together for an object stage, which has neither a pipeline nor an import.
+    std::optional<slideio_processor_python::QueryArgs> selectsObjects;
+    std::optional<std::pair<std::string, sp::OperationParameters>> objectRule;
 };
 
 sp::LayerRasterContent contentOf(int32_t value) {
@@ -111,8 +115,44 @@ sp::ImportPolicy importPolicyOf(int32_t value) {
     return static_cast<sp::ImportPolicy>(value);
 }
 
+// An object rule's parameters, of the kinds stages.py's ObjectRule lets through: bool, int,
+// float, str, a list of floats (or ints) or a list of strings. Call with the GIL held.
+sp::OperationParameters ruleParametersOf(const py::list& entries) {
+    sp::OperationParameters parameters;
+    for (const py::handle item : entries) {
+        const auto entry = item.cast<py::tuple>();
+        const auto key = entry[0].cast<std::string>();
+        const py::object value = entry[1];
+        // bool before int: a Python bool is an int.
+        if (py::isinstance<py::bool_>(value)) {
+            parameters.setBool(key.c_str(), value.cast<bool>());
+        } else if (py::isinstance<py::int_>(value)) {
+            parameters.setInt(key.c_str(), value.cast<int64_t>());
+        } else if (py::isinstance<py::float_>(value)) {
+            parameters.setDouble(key.c_str(), value.cast<double>());
+        } else if (py::isinstance<py::str>(value)) {
+            parameters.setString(key.c_str(), value.cast<std::string>().c_str());
+        } else if (py::isinstance<py::list>(value)) {
+            const auto items = value.cast<py::list>();
+            if (!items.empty() && py::isinstance<py::str>(items[0])) {
+                const auto strings = value.cast<std::vector<std::string>>();
+                std::vector<const char*> pointers;
+                pointers.reserve(strings.size());
+                for (const std::string& text : strings) pointers.push_back(text.c_str());
+                parameters.setStringArray(key.c_str(), pointers.data(), static_cast<int32_t>(pointers.size()));
+            } else {
+                const auto numbers = value.cast<std::vector<double>>();
+                parameters.setDoubleArray(key.c_str(), numbers.data(), static_cast<int32_t>(numbers.size()));
+            }
+        } else {
+            throw sp::InternalError(("Workspace: the rule parameter '" + key + "' is of no known kind").c_str());
+        }
+    }
+    return parameters;
+}
+
 // Resolves every name and declares the stage; returns its name. spec is null for an import
-// stage. Call with the GIL released.
+// or an object stage. Call with the GIL released.
 std::string declareStage(sp::Workspace& workspace, const DefinitionNames& names, const sp::PipelineSpec* spec) {
     sp::StageDefinition definition(names.name.c_str());
     if (spec != nullptr) definition.pipeline(*spec);
@@ -121,6 +161,10 @@ std::string declareStage(sp::Workspace& workspace, const DefinitionNames& names,
         definition.importsFile(importKindOf(*names.importKind), names.importPath.value_or("").c_str());
         definition.importPolicy(importPolicyOf(names.importPolicy));
         for (const auto& [value, label] : names.labelValues) definition.labelValue(value, label.c_str());
+    }
+    if (names.objectRule) {
+        definition.selectsObjects(slideio_processor_python::buildQuery(workspace, *names.selectsObjects));
+        definition.objectRule(names.objectRule->first.c_str(), names.objectRule->second);
     }
     for (const std::string& layer : names.readsLayers) definition.readsLayer(layerOf(workspace, layer));
     for (const std::string& layer : names.writesLayers) definition.writesLayer(layerOf(workspace, layer));
@@ -298,7 +342,8 @@ void bindStages(py::module_& m) {
            std::optional<std::string> writesRaster, std::vector<std::pair<std::string, std::string>> readsRasters,
            const py::list& readsLayersAsRaster, std::optional<std::string> restrictToLayer,
            std::optional<int32_t> importKind, std::optional<std::string> importPath, int32_t importPolicy,
-           std::vector<std::pair<int64_t, std::string>> labelValues) {
+           std::vector<std::pair<int64_t, std::string>> labelValues, const py::object& selectsObjects,
+           const py::object& objectRule) {
             // The entries are read with the GIL held (a query's polygon comes from numpy
             // arrays); the library calls run without it.
             std::vector<std::tuple<std::string, std::string, int32_t, std::optional<slideio_processor_python::QueryArgs>>>
@@ -309,6 +354,13 @@ void bindStages(py::module_& m) {
                 if (!entry[3].is_none()) query = slideio_processor_python::queryArgsOf(entry[3].cast<py::tuple>());
                 layerRasters.emplace_back(entry[0].cast<std::string>(), entry[1].cast<std::string>(),
                                           entry[2].cast<int32_t>(), std::move(query));
+            }
+            std::optional<slideio_processor_python::QueryArgs> selection;
+            std::optional<std::pair<std::string, sp::OperationParameters>> rule;
+            if (!objectRule.is_none()) {
+                selection = slideio_processor_python::queryArgsOf(selectsObjects.cast<py::tuple>());
+                const auto pair = objectRule.cast<py::tuple>();
+                rule.emplace(pair[0].cast<std::string>(), ruleParametersOf(pair[1].cast<py::list>()));
             }
             py::gil_scoped_release release;
             const DefinitionNames names{name,
@@ -323,13 +375,16 @@ void bindStages(py::module_& m) {
                                         importKind,
                                         std::move(importPath),
                                         importPolicy,
-                                        std::move(labelValues)};
+                                        std::move(labelValues),
+                                        std::move(selection),
+                                        std::move(rule)};
             return declareStage(workspace, names, spec ? &*spec : nullptr);
         },
         py::arg("workspace"), py::arg("name"), py::arg("spec"), py::arg("reads_layers"), py::arg("writes_layers"),
         py::arg("annotates_layers"), py::arg("depends_on"), py::arg("writes_raster"), py::arg("reads_rasters"),
         py::arg("reads_layers_as_raster"), py::arg("restrict_to_layer"), py::arg("import_kind"),
-        py::arg("import_path"), py::arg("import_policy"), py::arg("label_values"));
+        py::arg("import_path"), py::arg("import_policy"), py::arg("label_values"), py::arg("selects_objects"),
+        py::arg("object_rule"));
 
     m.def("_stage_names", &stageNames, py::arg("workspace"), Release());
 

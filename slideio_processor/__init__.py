@@ -42,6 +42,7 @@ from .stages import (  # noqa: E402
     ImportKind,
     ImportPolicy,
     LayerRasterContent,
+    ObjectRule,
     PipelineSpec,
     RefineAction,
     RunBlocker,
@@ -72,6 +73,6 @@ __all__ = [
     "Configuration", "LogLevel", "configure_logging",
     "Workspace", "Layer", "LayerKind", "Raster", "StageRunResult",
     "PipelineSpec", "RefineAction", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",
-    "ImportKind", "ImportPolicy",
+    "ImportKind", "ImportPolicy", "ObjectRule",
     "ObjectQuery", "SpatialPredicate", "ObjectRecord", "ObjectBatch", "MeasurementSummary", "ResultSummary",
 ]

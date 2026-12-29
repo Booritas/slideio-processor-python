@@ -8,7 +8,7 @@ import math
 import numbers
 import os
 import types
-from typing import List, Mapping, Optional, Tuple, Union
+from typing import Any, List, Mapping, Optional, Tuple, Union
 
 from . import _geometry
 from ._loader import load_native
@@ -422,11 +422,11 @@ def _label_values(value):
     return types.MappingProxyType(dict(sorted(labels.items())))
 
 
-def _raster_query(query, binding):
-    """query, checked as a reads_layers_as_raster entry: it must name its layer, may neither
-    limit nor include in-flight stages, and every measurement bound must be finite (the
-    library refuses all three, naming the binding; this names the value)."""
-    where = f"StageDefinition: reads_layers_as_raster[{binding!r}]"
+def _stage_query(query, where):
+    """query, checked as a query a stage records (a reads_layers_as_raster entry or an object
+    stage's selection): it must name its layer, may neither limit nor include in-flight
+    stages, and every measurement bound must be finite (the library refuses all of these;
+    this names the value)."""
     if query.layer is None:
         raise InvalidArgumentError(f"{where}: the query must set layer")
     if query.limit is not None:
@@ -438,6 +438,114 @@ def _raster_query(query, binding):
             if not math.isfinite(bound):
                 raise InvalidArgumentError(f"{where}: {what}[{name!r}] is not finite, got {bound!r}")
     return query
+
+
+def _rule_text(value, what):
+    if not isinstance(value, str):
+        raise TypeError(f"ObjectRule: {what} must be a str, got {value!r}")
+    try:
+        return _text(value, what)
+    except (TypeError, InvalidArgumentError) as error:
+        raise type(error)(f"ObjectRule: {error}") from None
+
+
+def _rule_int(key, value):
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"ObjectRule: parameter {key!r} must be an int, got {value!r}")
+    return value
+
+
+def _rule_list(key, value, kind, what):
+    """value, an iterable whose items are all of kind, as a list."""
+    if not isinstance(value, (str, bytes)):
+        try:
+            items = list(value)
+        except TypeError:
+            pass
+        else:
+            for item in items:
+                if isinstance(item, bool) or not isinstance(item, kind):
+                    raise TypeError(f"ObjectRule: parameter {key!r} holds a list with a non-{what} {item!r}")
+            return items
+    raise TypeError(f"ObjectRule: parameter {key!r} must be a list of {what}s, got {value!r}")
+
+
+def _rule_parameter(key, value):
+    """value as a parameter of an object rule: a bool, int, float or str, or a tuple of
+    numbers or of strings."""
+    if isinstance(value, (list, tuple)) and value and all(isinstance(item, str) for item in value):
+        return tuple(_rule_text(item, f"parameter {key!r}") for item in value)
+    if not isinstance(value, (str, numbers.Real, list, tuple)):
+        raise TypeError(f"ObjectRule: parameter {key!r} must be a bool, int, float, str, a list of numbers "
+                        f"or a list of strings, got {value!r}")
+    try:
+        converted = _parameter(key, value)
+    except (TypeError, InvalidArgumentError) as error:
+        raise type(error)(f"ObjectRule: {str(error).removeprefix('PipelineSpec: ')}") from None
+    return tuple(converted) if isinstance(converted, list) else converted
+
+
+@dataclasses.dataclass(frozen=True)
+class ObjectRule:
+    """A rule an object stage runs over the objects it selects, by catalog name with its
+    parameters (bool, int, float, str, a list of numbers or a list of strings).
+
+    registered_rules() lists the names. The name and the parameters are stored with the
+    stage and resolved when it runs, so an unknown name fails there. The lists are kept as
+    tuples; to_dict() gives them back as lists."""
+
+    name: str
+    parameters: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+
+    def __post_init__(self):
+        put = object.__setattr__
+        put(self, "name", _rule_text(self.name, "the rule name"))
+        if not self.name:
+            raise InvalidArgumentError("ObjectRule: the rule name is empty")
+        if not isinstance(self.parameters, Mapping):
+            raise TypeError(f"ObjectRule: parameters must be a mapping, got {self.parameters!r}")
+        converted = {}
+        for key, value in self.parameters.items():
+            key = _rule_text(key, "a parameter name")
+            if not key:
+                raise InvalidArgumentError("ObjectRule: a parameter name is empty")
+            converted[key] = _rule_parameter(key, value)
+        put(self, "parameters", types.MappingProxyType(converted))
+
+    @staticmethod
+    def threshold_classes(measurement, cutoffs, classes, missing="skip", source="") -> "ObjectRule":
+        """object.threshold_classes: labels each object with the class its measurement falls
+        in: classes[i] below cutoffs[i], else the last class. source, when not empty, names
+        the stage whose value of the measurement is read."""
+        parameters = {
+            "measurement": _rule_text(measurement, "parameter 'measurement'"),
+            "cutoffs": [float(item) for item in _rule_list("cutoffs", cutoffs, numbers.Real, "number")],
+            "classes": _rule_list("classes", classes, str, "string"),
+            "missing": _rule_text(missing, "parameter 'missing'")}
+        if _rule_text(source, "parameter 'source'"):
+            parameters["source"] = source
+        return ObjectRule("object.threshold_classes", parameters)
+
+    @staticmethod
+    def score(cells, classes, bins, prefix, *, positive_from=1, class_measurement="class",
+              minimum_cells=1) -> "ObjectRule":
+        """object.score: counts, for each selected region, the objects of layer cells in each
+        of the bins classes the stage classes asserted, and asserts <prefix>.cells,
+        .unclassified, .positive, .positivity, .h_score and .allred on the region."""
+        return ObjectRule("object.score", {
+            "cells": _rule_text(cells, "parameter 'cells'"),
+            "classes": _rule_text(classes, "parameter 'classes'"),
+            "bins": _rule_int("bins", bins),
+            "prefix": _rule_text(prefix, "parameter 'prefix'"),
+            "positiveFrom": _rule_int("positiveFrom", positive_from),
+            "classMeasurement": _rule_text(class_measurement, "parameter 'classMeasurement'"),
+            "minimumCells": _rule_int("minimumCells", minimum_cells)})
+
+    def to_dict(self) -> dict:
+        """{"name": ..., "parameters": ...}, the lists as new lists."""
+        return {"name": self.name,
+                "parameters": {key: list(value) if isinstance(value, tuple) else value
+                               for key, value in self.parameters.items()}}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -458,10 +566,16 @@ class StageDefinition:
     label the vocabulary lacks, and label_values maps pixel values of a label mask to labels
     (objects of other values stay unlabelled; an ObjectQuery's label finds the labelled ones,
     whose ObjectRecord.label stays None). Without imports_file, import_policy is ignored and a
-    non-empty label_values is refused."""
+    non-empty label_values is refused.
+
+    An object stage runs a rule over objects the workspace holds: selects_objects, an
+    ObjectQuery whose layer is set (limit and include_in_flight are refused), says which, and
+    object_rule, an ObjectRule, what is done to them. It has no pipeline and no imports_file;
+    it annotates the selection's layer, and declare_stage() refuses what else it may not
+    declare."""
 
     name: str
-    pipeline: Optional[PipelineSpec]
+    pipeline: Optional[PipelineSpec] = None
     reads_layers: Tuple[str, ...] = ()
     writes_layers: Tuple[str, ...] = ()
     annotates_layers: Tuple[str, ...] = ()
@@ -473,20 +587,27 @@ class StageDefinition:
     imports_file: Optional[Tuple[ImportKind, str]] = None
     import_policy: ImportPolicy = ImportPolicy.STRICT
     label_values: Mapping[int, str] = dataclasses.field(default_factory=dict)
+    selects_objects: Optional[ObjectQuery] = None
+    object_rule: Optional[ObjectRule] = None
 
     def __post_init__(self):
         put = object.__setattr__
         put(self, "name", _definition_name(self.name, "the stage name"))
         if not self.name:
             raise InvalidArgumentError("StageDefinition: the stage name is empty")
-        if self.imports_file is not None:
+        if self.selects_objects is not None or self.object_rule is not None:
+            self._check_object_stage()
+        elif self.imports_file is not None:
             if self.pipeline is not None:
                 raise InvalidArgumentError("StageDefinition: pipeline must be None when imports_file is set, "
                                            f"got {self.pipeline!r}")
             put(self, "imports_file", _import_file(self.imports_file))
+        elif self.pipeline is None:
+            raise InvalidArgumentError(f"StageDefinition: stage {self.name!r} has no pipeline, imports_file "
+                                       f"or object_rule")
         elif not isinstance(self.pipeline, PipelineSpec):
-            raise TypeError("StageDefinition: pipeline must be a PipelineSpec, or None with imports_file set, "
-                            f"got {self.pipeline!r}")
+            raise TypeError("StageDefinition: pipeline must be a PipelineSpec, or None with imports_file or "
+                            f"object_rule set, got {self.pipeline!r}")
         else:
             # A copy: a later add() to the caller's spec must not change a frozen definition.
             put(self, "pipeline", PipelineSpec.from_json(self.pipeline.to_json()))
@@ -520,7 +641,8 @@ class StageDefinition:
                 raise InvalidArgumentError(f"StageDefinition: reads_layers_as_raster[{binding!r}]: "
                                            f"{content!r} is not a LayerRasterContent") from None
             if isinstance(layer, ObjectQuery):
-                layers[binding] = (_raster_query(layer, binding), content)
+                where = f"StageDefinition: reads_layers_as_raster[{binding!r}]"
+                layers[binding] = (_stage_query(layer, where), content)
                 continue
             try:
                 layer = _definition_name(layer, "a layer in reads_layers_as_raster")
@@ -529,6 +651,22 @@ class StageDefinition:
                                 f"a str or an ObjectQuery, got {layer!r}") from None
             layers[binding] = (layer, content)
         put(self, "reads_layers_as_raster", types.MappingProxyType(layers))
+
+    def _check_object_stage(self):
+        where = f"StageDefinition: stage {self.name!r}"
+        if self.selects_objects is None:
+            raise InvalidArgumentError(f"{where}: object_rule needs selects_objects")
+        if self.object_rule is None:
+            raise InvalidArgumentError(f"{where}: selects_objects needs object_rule")
+        if self.pipeline is not None:
+            raise InvalidArgumentError(f"{where}: an object stage has no pipeline, got {self.pipeline!r}")
+        if self.imports_file is not None:
+            raise InvalidArgumentError(f"{where}: an object stage has no imports_file, got {self.imports_file!r}")
+        if not isinstance(self.selects_objects, ObjectQuery):
+            raise TypeError(f"{where}: selects_objects must be an ObjectQuery, got {self.selects_objects!r}")
+        if not isinstance(self.object_rule, ObjectRule):
+            raise TypeError(f"{where}: object_rule must be an ObjectRule, got {self.object_rule!r}")
+        _stage_query(self.selects_objects, f"{where}: selects_objects")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -572,9 +710,12 @@ def _declare(handle, definition):
     """Declares definition in the native workspace handle and returns the stage's name."""
     if not isinstance(definition, StageDefinition):
         raise TypeError(f"Workspace: the stage must be a StageDefinition, got {definition!r}")
-    spec = import_kind = import_path = None
+    spec = import_kind = import_path = selects_objects = object_rule = None
     label_values = []
-    if definition.imports_file is None:
+    if definition.object_rule is not None:
+        selects_objects = definition.selects_objects._native()
+        object_rule = (definition.object_rule.name, list(definition.object_rule.to_dict()["parameters"].items()))
+    elif definition.imports_file is None:
         spec = definition.pipeline._native()
     else:
         import_kind, import_path = int(definition.imports_file[0]), definition.imports_file[1]
@@ -587,4 +728,5 @@ def _declare(handle, definition):
         [(binding, layer.layer, int(content), layer._native()) if isinstance(layer, ObjectQuery)
          else (binding, layer, int(content), None)
          for binding, (layer, content) in definition.reads_layers_as_raster.items()],
-        definition.restrict_to_layer, import_kind, import_path, int(definition.import_policy), label_values)
+        definition.restrict_to_layer, import_kind, import_path, int(definition.import_policy), label_values,
+        selects_objects, object_rule)

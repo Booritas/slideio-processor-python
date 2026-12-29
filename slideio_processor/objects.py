@@ -26,10 +26,13 @@ _INT64_MAX = 2**63 - 1
 class SpatialPredicate(enum.IntEnum):
     """How an ObjectQuery's polygon relates to an object's geometry: INTERSECTS admits an
     object whose closed region meets the polygon's, touching included; CONTAINED_BY one whose
-    closed region lies inside or on it."""
+    closed region lies inside or on it; ANCHOR_INSIDE one whose anchor pixel (its topmost,
+    then leftmost, one) has its centre inside the polygon, by the even-odd rule, so holes are
+    excluded, and the rest of the object may lie outside."""
 
     INTERSECTS = 0
     CONTAINED_BY = 1
+    ANCHOR_INSIDE = 2
 
 
 def _optional_name(value, what):

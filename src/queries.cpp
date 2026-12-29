@@ -49,7 +49,8 @@ QueryArgs queryArgsOf(const py::tuple& t) {
     }
     const auto predicate = t[4].cast<int32_t>();
     if (predicate != static_cast<int32_t>(sp::SpatialPredicate::Intersects) &&
-        predicate != static_cast<int32_t>(sp::SpatialPredicate::ContainedBy)) {
+        predicate != static_cast<int32_t>(sp::SpatialPredicate::ContainedBy) &&
+        predicate != static_cast<int32_t>(sp::SpatialPredicate::AnchorInside)) {
         refuse("the spatial predicate " + std::to_string(predicate) + " is not one of SpatialPredicate");
     }
     a.predicate = static_cast<sp::SpatialPredicate>(predicate);

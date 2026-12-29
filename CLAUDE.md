@@ -124,6 +124,17 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   them as JSON text. It refuses Python operations, by class or by a name in
   `operation._python_operation_names` (filled by `Operation.__init_subclass__`). Tests:
   `tests/test_refine_objects.py`.
+- Object stages: `StageDefinition(selects_objects=ObjectQuery, object_rule=ObjectRule)`, no
+  `pipeline` (now defaulting to `None`) and no `imports_file`. `_declare_stage` takes the
+  query tuple and `(name, [(key, value)])`; `ruleParametersOf` (`src/stages.cpp`, GIL held)
+  picks the `OperationParameters` setter from the Python type (bool, int, float, str, list of
+  numbers, list of strings), and another type is an `InternalError` because `ObjectRule`
+  refuses it in Python. Python also refuses one of the two fields without the other, either
+  with `pipeline` or `imports_file`, a selection without a layer, with `limit`,
+  `include_in_flight` or a non-finite bound (`stages._stage_query`, shared with layer
+  rasters), and a definition with no pipeline, import or rule. The library refuses the other
+  declarations at declare and an unknown rule name at the run. Tests:
+  `tests/test_object_stages.py`.
 - `StageInfo` carries `outcome` and `counters` (store v3); a cancelled run leaves
   `StageStatus.CANCELLED` with outcome `"cancelled"`; a cancellation seen before the run starts
   changes nothing (the stage keeps its status).

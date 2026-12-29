@@ -398,3 +398,44 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
 - **Python operations.** `RefineAction` and `PipelineSpec.add` refuse a Python operation in an
   action's chain when it is registered in the process at that time; a pipeline file loaded
   elsewhere is not checked, so keep chains to catalog operations.
+
+### Object stages
+
+An object stage reads and writes no pixels: it selects objects the workspace holds and runs a
+rule over them. `selects_objects` is an `ObjectQuery` whose `layer` must be set (`limit` and
+`include_in_flight` are refused), and `object_rule` is an `ObjectRule`. Such a stage has no
+pipeline and no `imports_file`.
+
+```python
+from slideio_processor import ObjectQuery, ObjectRule, StageDefinition
+
+ws.declare_stage(StageDefinition(
+    "classify",
+    selects_objects=ObjectQuery(layer="nuclei"),
+    object_rule=ObjectRule.threshold_classes("area", [200, 600], ["small", "medium", "large"])))
+ws.run_stage("classify")
+
+ws.declare_stage(StageDefinition(
+    "score", selects_objects=ObjectQuery(layer="regions"),
+    reads_layers=("nuclei",), depends_on=("classify",),
+    object_rule=ObjectRule.score("nuclei", "classify", 3, "nuclei_score")))
+result = ws.run_stage("score")
+print(result.objects_annotated, result.objects_skipped)
+```
+
+- **Rules.** `ObjectRule.threshold_classes` (`object.threshold_classes`) labels each object
+  with the class its measurement falls in: class `i` below `cutoffs[i]`, else the last one.
+  `ObjectRule.score` (`object.score`) counts the classified objects of a layer in each
+  selected region (the stage must name that layer in `reads_layers`) and asserts
+  `<prefix>.cells`, `.unclassified`, `.positive`, `.positivity`, `.h_score` and `.allred`
+  on it. `ObjectRule(name, parameters)` spells any rule that `registered_rules()` lists; an
+  unknown name fails when the stage runs.
+- **Dependencies.** A stage depends on the stages that write its selection's layer. Name a
+  stage whose labels or measurements the rule or the selection reads in `depends_on`, or a
+  re-run of it may not make this stage stale.
+- **Counts.** `StageRunResult` and `SlideRun`'s `StageResult` report `objects_annotated` and
+  `objects_skipped`.
+- **Anchors.** `SpatialPredicate.ANCHOR_INSIDE` admits an object whose anchor pixel lies
+  inside the query's polygon, so each object is counted in one of two adjacent regions.
+- **Pipeline files.** `SlideRun` declares every stage before it runs any, so on a new
+  workspace a selection cannot filter on a label that an earlier stage of the file adds.

@@ -325,3 +325,13 @@ def test_dataframe_without_pandas(nuclei_workspace, monkeypatch):
     monkeypatch.setitem(sys.modules, "pandas", None)
     with pytest.raises(ImportError, match=r"^Workspace.dataframe needs pandas: pip install slideio-processor\[pandas\]$"):
         nuclei_workspace.dataframe()
+
+
+def test_anchor_inside_predicate(nuclei_workspace):
+    # The anchor of the disc centred on (100, 100) is its topmost vertex, at x about 100 and y 60.
+    within = [(((0, 0), (120, 0), (120, 250), (0, 250)), False)]
+    ws = nuclei_workspace
+    assert SpatialPredicate.ANCHOR_INSIDE == 2
+    assert ws.count(layer="nuclei", within=within, within_predicate=SpatialPredicate.ANCHOR_INSIDE) == 1
+    assert ws.count(layer="nuclei", within=within, within_predicate=SpatialPredicate.CONTAINED_BY) == 0
+    assert ws.count(layer="nuclei", within=within, within_predicate=SpatialPredicate.INTERSECTS) == 1
