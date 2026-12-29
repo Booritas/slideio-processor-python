@@ -43,10 +43,15 @@ def _argv(slide, tmp_path, *more):
             "--pixel-size-um", "1.0", *more]
 
 
-def test_runs_end_to_end_and_scores(example, ihc_slide, tmp_path):
+def test_runs_end_to_end_and_scores(example, ihc_slide, tmp_path, capsys):
     summary = example.main(_argv(ihc_slide, tmp_path))
     assert summary["cells"] == 25 and summary["unclassified"] == 0 and summary["positive"] == 12
-    assert 0 < summary["positivity"] < 1 and "hScore" in summary and "allred" in summary
+    assert summary["positivity"] == pytest.approx(12 / 25) and summary["counts"] == [13, 0, 0, 12]
+    assert summary["hScore"] == pytest.approx(144.0) and summary["allred"] == 7  # 12 strong * 3 / 25; 3 + 4
+    lines = capsys.readouterr().out.splitlines()
+    for line in ("negative: 13 cells", "weak: 0 cells", "moderate: 0 cells", "strong: 12 cells", "cells: 25",
+                 "positive: 12", "positivity: 48.0%", "h_score: 144.0", "allred: 7"):
+        assert line in lines
     for name in ("cells.geojson", "cells.csv", "tissue.csv", "ihc_pipeline.json"):
         assert (tmp_path / "out" / name).exists()
 
@@ -66,7 +71,11 @@ def test_rerun_with_new_cutoffs_rescores_only(example, ihc_slide, tmp_path, caps
     out = capsys.readouterr().out
     for stage in ("tissue", "nuclei", "cells"):
         assert f"stage {stage}: up to date" in out
-    assert "stage classify: up to date" not in out and "stage score: up to date" not in out
+    # the object stages write no objects; what they annotated is in their counters only
+    assert "stage classify: 0 objects written" in out and "stage score: 0 objects written" in out
+    with Workspace.open(tmp_path / "ws") as ws:
+        assert ws.stage("classify").counters["objectsAnnotated"] == 25
+        assert ws.stage("score").counters["objectsAnnotated"] == 1  # the one tissue region
     assert summary["positive"] == 0 and summary["counts"] == [25, 0, 0, 0]
 
 

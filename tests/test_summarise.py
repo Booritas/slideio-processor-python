@@ -83,16 +83,41 @@ def test_percentiles_and_histogram(nuclei_workspace):
     assert g["histogram"] == {"edges": [0.0, 200.0, 400.0, 600.0], "counts": [3, 3, 3], "below": 0, "above": 0}
 
 
+def test_histogram_below_and_above(nuclei_workspace):
+    g = nuclei_workspace.summarise(layer="nuclei", measurement="centroid.x", bins=(150, 450))["groups"][0]
+    assert g["histogram"] == {"edges": [150.0, 450.0], "counts": [3], "below": 3, "above": 3}
+
+
 def test_group_by_labels_of_a_stage(classified_workspace):
     ws = classified_workspace
     s = ws.summarise(layer="nuclei", group_by=("labels_of", "classify"))
     assert s["groupBy"] == "LabelsOfStage"
     expected = {"n": 3, "m": 3, "s": 3}  # x 100 -> n, 300 -> m, 500 -> s
     assert {g["key"]["label"]: g["count"] for g in s["groups"] if g["key"] is not None} == expected
-    # Every disc has a label, and the library then reports no ungrouped group.
-    assert [g for g in s["groups"] if g["key"] is None] == []
-    narrowed = ws.summarise(layer="nuclei", group_by=("labels_of", "classify"), include_ungrouped=False)
-    assert [g["key"] for g in narrowed["groups"] if g["key"] is None] == []
+    # Every disc has a label; test_include_ungrouped_false_drops_the_unlabelled covers the others.
+
+
+def test_include_ungrouped_false_drops_the_unlabelled(nuclei_workspace):
+    ws = nuclei_workspace
+    rule = ObjectRule.threshold_classes("centroid.x", [200, 300, 400], ["n", "w", "m", "s"])
+    ws.declare_stage(StageDefinition(
+        "classify", selects_objects=ObjectQuery(layer="nuclei", intersecting=(0, 0, 250, 600)), object_rule=rule))
+    ws.run_stage("classify")  # labels the three discs at x 100 only
+
+    def groups(**more):
+        s = ws.summarise(layer="nuclei", group_by=("labels_of", "classify"), **more)
+        return [(g["key"] and g["key"]["label"], g["count"]) for g in s["groups"]]
+
+    assert sorted(groups(), key=str) == [("n", 3), (None, 6)]
+    assert groups(include_ungrouped=False) == [("n", 3)]
+
+
+@pytest.mark.parametrize("group_by, named", [("label", "ProducerLabel"), ("parent", "Parent")])
+def test_group_by_producer_label_and_parent(regions_workspace, group_by, named):
+    s = regions_workspace.summarise(layer="nuclei", group_by=group_by)
+    # connected components gives no label and the nuclei have no parent: one ungrouped group
+    assert s["groupBy"] == named
+    assert [(g["key"], g["count"]) for g in s["groups"]] == [(None, 9)]
 
 
 def test_group_by_regions_with_density(regions_workspace):
@@ -107,6 +132,19 @@ def test_group_by_regions_with_density(regions_workspace):
     # 1 per 0.04 mm2 and 4 per 0.16 mm2.
     assert all(g["densityPerSquareMillimetre"] == pytest.approx(25.0) for g in regions)
     assert [g["count"] for g in ungrouped] == [3]  # the three discs at x 500
+
+
+def test_area_fraction_under_regions(regions_workspace):
+    s = regions_workspace.summarise(layer="nuclei", group_by=("regions_of", "regions"), measurement="area",
+                                    statistics=("sum", "area_fraction"))
+    regions = sorted((g for g in s["groups"] if g["key"] is not None), key=lambda g: g["sum"])
+    assert [g["count"] for g in regions] == [1, 1, 4]
+    assert [g["areaSquareMicrometres"] for g in regions] == pytest.approx([40000.0, 40000.0, 160000.0])
+    disc = regions_workspace.summarise(layer="nuclei", measurement="area",
+                                       statistics=("sum",))["groups"][0]["sum"] / 9  # nine equal discs
+    assert [g["sum"] for g in regions] == pytest.approx([disc, disc, 4 * disc])
+    for g in regions:
+        assert g["areaFraction"] == pytest.approx(g["sum"] / g["areaSquareMicrometres"])
 
 
 def test_include_ungrouped_false_and_narrowed_regions(regions_workspace):
