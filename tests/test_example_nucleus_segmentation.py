@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 
 import pytest
 
@@ -745,3 +746,146 @@ def test_blob_halos_match_the_library(example, large_stained_slide, tmp_path, ca
             side = 256 + 2 * halos[name]
             with pytest.raises(StageError, match=rf"\({side} x {side} with the chain's halo\)"):
                 ws.run_stage(name)
+
+
+@pytest.fixture
+def touching_slide(tmp_path):
+    """A 1200x1200 RGB PNG at 72 dpi (so the script assumes 0.25 um per pixel): a pink tissue
+    square, eight separate nuclei (y 200) and four pairs of touching ones (y 600). A nucleus is
+    a dark Gaussian dome, 4 px wide (sigma), on a paler plateau: a control is one dome at the
+    centre of a disc of radius 12 px, a pair is one disc of radius 16 px with domes at x -7 and
+    +7 px. The pair's outline has no neck, so only the intensity tells its two nuclei apart.
+    Hematoxylin optical density after deconvolution and the 1 px blur, measured: tissue 0.056,
+    plateau 0.36, dome peak 0.83, the valley between a pair's domes 0.48; at a threshold of 0.3
+    a pair is one object."""
+    import numpy as np
+    from PIL import Image
+
+    size = 1200
+    image = np.full((size, size, 3), 255.0)
+    image[50:1150, 50:1150] = (240, 190, 215)
+    yy, xx = np.mgrid[0:size, 0:size]
+    weight = np.zeros((size, size))      # of the dome colour; the darker dome where two overlap
+    nuclei = [(150 + 120 * i, 200, 12, (0,)) for i in range(8)]
+    nuclei += [(200 + 250 * i, 600, 16, (-7, 7)) for i in range(4)]
+    for cx, cy, radius, domes in nuclei:
+        inside = np.hypot(xx - cx, yy - cy) <= radius
+        image[inside] = (150, 110, 180)
+        for dx in domes:
+            dome = np.exp(-((xx - cx - dx) ** 2 + (yy - cy) ** 2) / (2 * 4 ** 2))
+            weight = np.maximum(weight, np.where(inside, dome, 0))
+    weight = weight[..., None]
+    image = image * (1 - weight) + np.array((70, 40, 120)) * weight
+    path = tmp_path / "touching.png"
+    Image.fromarray(np.rint(image).astype(np.uint8)).save(path, dpi=(72, 72))
+    return path
+
+
+def _distance_argv(slide, tmp_path, *extra):
+    # 5 um is 20 px at the assumed 0.25 um: r = 10, and the largest blob scale is 7 px.
+    return [str(slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--nucleus-diameter-um", "5", "--hematoxylin-threshold", "0.3", *extra]
+
+
+def _seeds_argv(slide, tmp_path, *extra):
+    return _distance_argv(slide, tmp_path, "--seeds", "blob", *extra)
+
+
+def _pair_areas(features):
+    """The areas of the nuclei in the row of pairs, by pair, each from left to right."""
+    pairs = [[] for _ in range(4)]
+    for feature in features:
+        assert feature["geometry"]["type"] == "Polygon"
+        ring = feature["geometry"]["coordinates"][0]
+        xs, ys = [x for x, _ in ring], [y for _, y in ring]
+        x, y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        if abs(y - 600) < 20:
+            pairs[round((x - 200) / 250)].append((x, feature["properties"]["measurements"]["area"]))
+    return [[area for _, area in sorted(pair)] for pair in pairs]
+
+
+def _pipeline_stages(tmp_path):
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        return [s["stage"] for s in json.load(f)["stages"]]
+
+
+def test_distance_seeding_merges_the_pairs(example, touching_slide, tmp_path):
+    example.main(_distance_argv(touching_slide, tmp_path))
+    features = _features(tmp_path / "out" / "nuclei.geojson")
+    assert len(features) == 12                                # the 8 controls and one per pair
+    assert _pair_areas(features) == [[719]] * 4               # measured
+
+
+def test_blob_seeding_splits_the_pairs(example, touching_slide, tmp_path, capsys):
+    example.main(_seeds_argv(touching_slide, tmp_path))
+    printed = capsys.readouterr().out
+    # Measured: one seed per nucleus (16) and 4 in the tissue outside the mask, which make no
+    # nucleus.
+    assert "stage nuclei_mask: 12 objects written" in printed
+    assert "stage nuclei_seeds: 20 objects written" in printed
+    assert "16 nuclei" in printed.splitlines()
+    assert "dropped" not in printed
+    features = _features(tmp_path / "out" / "nuclei.geojson")
+    assert len(features) == 16
+    # Measured: 374 and 345 px in every pair, which add up to the 719 px object distance
+    # seeding gives. The cut is at the valley, so neither half is a sliver.
+    for halves in _pair_areas(features):
+        assert len(halves) == 2 and sum(halves) == 719
+        assert min(halves) > 0.8 * max(halves)
+    assert _pipeline_stages(tmp_path) == ["tissue", "nuclei_mask", "nuclei_seeds", "nuclei"]
+
+
+def test_seed_floor_suppresses_all_seeds(example, touching_slide, tmp_path, capsys):
+    from slideio_processor import Workspace
+
+    example.main(_seeds_argv(touching_slide, tmp_path, "--seed-floor", "1000"))
+    printed = capsys.readouterr().out
+    assert "stage nuclei_seeds: 0 objects written" in printed
+    dropped = re.search(r"^stage nuclei: 0 objects written, (\d+) pixels dropped$", printed, re.MULTILINE)
+    assert dropped
+    with Workspace.open_read_only(tmp_path / "ws") as ws:
+        mask_area = sum(o.measurements["area"] for o in ws.objects(layer="nuclei_mask"))
+    assert int(dropped.group(1)) == mask_area > 0             # the whole mask, 5876 px measured
+    assert "0 nuclei" in printed.splitlines()
+    assert _features(tmp_path / "out" / "nuclei.geojson") == []
+
+
+def test_seeds_mode_switch_in_one_workspace(example, touching_slide, tmp_path):
+    """The stages' order in the file is checked on fresh workspaces only: in a reused one the
+    nuclei stage may be listed before the mask and seeds declared after it."""
+    out = tmp_path / "out" / "nuclei.geojson"
+    blob = {"tissue", "nuclei_mask", "nuclei_seeds", "nuclei"}
+    for argv, count, stages in ((_seeds_argv, 16, blob), (_distance_argv, 12, {"tissue", "nuclei"}),
+                                (_seeds_argv, 16, blob)):
+        example.main(argv(touching_slide, tmp_path))
+        assert len(_features(out)) == count
+        listed = _pipeline_stages(tmp_path)
+        assert set(listed) == stages and len(listed) == len(stages)
+
+
+def test_seeds_mode_switch_from_distance(example, touching_slide, tmp_path):
+    # The nuclei stage exists before the layers it reads in blob mode do.
+    example.main(_distance_argv(touching_slide, tmp_path))
+    example.main(_seeds_argv(touching_slide, tmp_path))
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 16
+    assert set(_pipeline_stages(tmp_path)) == {"tissue", "nuclei_mask", "nuclei_seeds", "nuclei"}
+
+
+def test_blob_rerun_is_up_to_date(example, touching_slide, tmp_path, capsys):
+    example.main(_seeds_argv(touching_slide, tmp_path))
+    capsys.readouterr()
+    example.main(_seeds_argv(touching_slide, tmp_path))
+    printed = capsys.readouterr().out.splitlines()
+    for name in ("tissue", "nuclei_mask", "nuclei_seeds", "nuclei"):
+        assert f"stage {name}: up to date" in printed
+    assert "16 nuclei" in printed
+
+
+def test_blob_with_refine_runs(example, touching_slide, tmp_path, capsys):
+    example.main(_seeds_argv(touching_slide, tmp_path, "--refine", "--neck-ratio", "1"))
+    # Measured. The nuclei are of similar size, so none is a clump for refinement to split.
+    assert ("refinement: 16 raw -> 16 nuclei: 0 removed, 0 added by splits, 0 kept whole, 0 oversize"
+            in capsys.readouterr().out.splitlines())
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 16
+    assert len(_features(tmp_path / "out" / "nuclei_raw.geojson")) == 16
+    assert _pipeline_stages(tmp_path) == ["tissue", "nuclei_mask", "nuclei_seeds", "nuclei_raw", "nuclei"]
