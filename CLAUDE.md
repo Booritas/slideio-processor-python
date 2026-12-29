@@ -136,7 +136,7 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   declarations at declare and an unknown rule name at the run. Tests:
   `tests/test_object_stages.py`.
 - Summaries: `Workspace.summarise` (the library's `Workspace::aggregate`) and
-  `Workspace.score_summary` (`scoreSummary` on the workspace's store). Native code in
+  `Workspace.score_summary` (the library's `Workspace::scoreSummary`, which refuses a `bins` or `class_measurement` that a `threshold_classes` classifier does not produce). Native code in
   `src/aggregates.cpp` (`_summarise`, `_score_summary`, `_layer_names`) resolves names and runs
   with the GIL released, and returns the library's JSON text. `slideio_processor/_aggregates.py`
   holds the argument checks and puts names back for ids: `assertedBy` gets the stage name given,
