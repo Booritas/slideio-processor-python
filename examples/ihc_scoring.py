@@ -53,6 +53,8 @@ def _sibling(name):
 
 
 nucleus = _sibling("nucleus_segmentation")
+resolve_pixel_size = nucleus.resolve_pixel_size
+open_or_create_workspace = nucleus.open_or_create_workspace
 
 # Hematoxylin and DAB absorbance vectors (Ruifrok and Johnston 2001): plane 0, plane 1.
 HDAB = [0.650, 0.704, 0.286, 0.268, 0.570, 0.776]
@@ -186,14 +188,7 @@ def main(argv=None):
                          f"channel(s)")
     roi = nucleus.parse_roi(args.roi) if args.roi else None
 
-    pixel_um = args.pixel_size_um
-    if pixel_um is None:
-        pixel_um = nucleus.pixel_size_um(scene)
-        if pixel_um is None:
-            print(f"the slide reports no plausible pixel size: assuming "
-                  f"{nucleus.ASSUMED_PIXEL_UM} um; pass --pixel-size-um to set it", file=sys.stderr)
-            pixel_um = nucleus.ASSUMED_PIXEL_UM
-    override = nucleus.workspace_pixel_size(scene, pixel_um)
+    pixel_um, override = resolve_pixel_size(args, scene)
     print(f"pixel size: {pixel_um:g} um ({'override' if override is not None else 'from the slide'})",
           flush=True)
 
@@ -214,12 +209,7 @@ def main(argv=None):
     print(f"tile: {tile} px (nuclei chain halo {halo} px)", flush=True)
     configuration = Configuration(tile_size=(tile, tile), tile_size_from_slide=False)
 
-    if os.path.isdir(args.workspace) and os.listdir(args.workspace):
-        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
-                            configuration=configuration, pixel_size_um=override)
-    else:
-        ws = Workspace.create(args.workspace, scene, scene=args.scene,
-                              configuration=configuration, pixel_size_um=override)
+    ws = open_or_create_workspace(args, scene, configuration, override)
 
     with ws:
         if override is None and ws.pixel_size_overridden:

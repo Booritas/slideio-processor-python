@@ -142,11 +142,10 @@ pipeline.require("mylab.models")          # the module that defines NucleiSegmen
   the original exception, before the workspace is touched. The command line adds nothing to
   `sys.path`: the modules must be installed or on `PYTHONPATH`.
 - **Describing operations.** `catalog()` lists every operation as the library describes it,
-  `describe(name)` one; the `parameters` member is a JSON Schema. A Python class contributes its
-  `description` and, per parameter, what its `Parameter` declares; a value outside a declared
-  range or not among the choices is refused before the run.
-  `catalog()` lists the object rules after the operations, `registered_rules()` names them, and
-  `describe("object.score")` works for a rule too.
+  followed by the object rules, which `registered_rules()` names; `describe(name)` describes one
+  operation or rule, such as `describe("object.score")`. The `parameters` member is a JSON
+  Schema. A Python class contributes its `description` and, per parameter, what its `Parameter`
+  declares; a value outside a declared range or not among the choices is refused before the run.
 - **Labels and halo.** With `Output.LABELS`, an object that touches a halo edge inside the level
   is dropped and counted in `truncated_objects`. Set `halo` at least as large as the largest
   object.
@@ -488,9 +487,7 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   `count`, `measured` and, as asked for, `sum`, `mean`, `stdDev`, `min`, `max`,
   `percentiles` (`[{"p", "value"}]`), `histogram` (`edges`, `counts`, `below`, `above`),
   `areaSquareMicrometres`, `densityPerSquareMillimetre` and `areaFraction`. A figure that is
-  undefined is left out. A `measurement` name that no object carries is not an error:
-  `measured` is 0, `sum` is 0, and there is no mean, deviation, extreme or percentile. For
-  example, with `group_by=("regions_of", "regions")` and
+  undefined is left out. For example, with `group_by=("regions_of", "regions")` and
   `statistics=("count", "density")`:
 
   ```python
@@ -500,6 +497,9 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
                "count": 1, "measured": 0, "areaSquareMicrometres": 40000.0,
                "densityPerSquareMillimetre": 25.0}]}
   ```
+
+  A `measurement` name that no object carries is not an error: `measured` is 0, `sum` is 0, and
+  there is no mean, deviation, extreme or percentile.
 - **Asserted values.** `asserted_by=stage` reads the measurement as that stage asserted it,
   such as `class` of a classifier or `<prefix>.h_score` of a score stage, which records and
   DataFrames do not carry.

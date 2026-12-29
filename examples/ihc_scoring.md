@@ -102,7 +102,8 @@ slides scanned at another resolution, and pass `--pixel-size-um` to `slideio-pro
 this script printed `(override)`.
 
 Console output of the first run looks like this (the numbers are illustrative). The two last
-stages annotate objects and write none, so they report 0 objects written.
+stages annotate objects and write none, so they report 0 objects written and the number they
+annotated: the cells for `classify`, the tissue regions for `score`.
 
 ```
 pixel size: 0.25 um (from the slide)
@@ -111,8 +112,8 @@ tile: 1024 px (nuclei chain halo 235 px)
 stage tissue: 1 objects written
 stage nuclei: 380 objects written
 stage cells: 380 objects written
-stage classify: 0 objects written
-stage score: 0 objects written
+stage classify: 0 objects written, 380 objects annotated
+stage score: 0 objects written, 1 objects annotated
 negative: 260 cells
 weak: 60 cells
 moderate: 40 cells
@@ -181,7 +182,7 @@ Use a separate workspace for each slide and scene.
 | Symptom | Likely cause | What to try |
 |---|---|---|
 | `no tissue found` | Unusually pale or unsaturated staining, or a wrong pixel size | Check `--pixel-size-um` and the region given with `--roi` |
-| `cells: 0`, and a warning about an implausible pixel size | TIFF dpi default read as the pixel size | `--pixel-size-um 0.25` (or the real value) |
+| `cells: 0`, and the warning `the slide reports an implausible pixel size (... um)` | TIFF dpi default read as the pixel size | `--pixel-size-um 0.25` (or the real value) |
 | Pale negative nuclei missed | Threshold too high, often because dark DAB nuclei raise it | A lower `--hematoxylin-threshold`, or `--threshold-method percentile` |
 | Stroma or cytoplasm counted as nuclei | Threshold too low, or DAB outside the nuclei | A higher `--hematoxylin-threshold` |
 | Large nuclei missing | Nuclei wider than 15 um are removed by the chain | No option here; see `--max-nucleus-size-um` of `nucleus_segmentation.py` |

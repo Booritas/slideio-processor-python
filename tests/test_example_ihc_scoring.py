@@ -4,6 +4,7 @@ import importlib.util
 import os
 
 import pytest
+import slideio
 
 from slideio_processor import Workspace
 
@@ -47,7 +48,7 @@ def test_runs_end_to_end_and_scores(example, ihc_slide, tmp_path, capsys):
     summary = example.main(_argv(ihc_slide, tmp_path))
     assert summary["cells"] == 25 and summary["unclassified"] == 0 and summary["positive"] == 12
     assert summary["positivity"] == pytest.approx(12 / 25) and summary["counts"] == [13, 0, 0, 12]
-    assert summary["hScore"] == pytest.approx(144.0) and summary["allred"] == 7  # 12 strong * 3 / 25; 3 + 4
+    assert summary["hScore"] == pytest.approx(144.0) and summary["allred"] == 7  # H = 100 * (12 * 3) / 25 = 144; Allred = proportion 4 (48 %) + intensity 3 = 7
     lines = capsys.readouterr().out.splitlines()
     for line in ("negative: 13 cells", "weak: 0 cells", "moderate: 0 cells", "strong: 12 cells", "cells: 25",
                  "positive: 12", "positivity: 48.0%", "h_score: 144.0", "allred: 7"):
@@ -71,8 +72,9 @@ def test_rerun_with_new_cutoffs_rescores_only(example, ihc_slide, tmp_path, caps
     out = capsys.readouterr().out
     for stage in ("tissue", "nuclei", "cells"):
         assert f"stage {stage}: up to date" in out
-    # the object stages write no objects; what they annotated is in their counters only
-    assert "stage classify: 0 objects written" in out and "stage score: 0 objects written" in out
+    # the object stages write no objects; what they annotated: the 25 cells, the one region
+    assert "stage classify: 0 objects written, 25 objects annotated" in out.splitlines()
+    assert "stage score: 0 objects written, 1 objects annotated" in out.splitlines()
     with Workspace.open(tmp_path / "ws") as ws:
         assert ws.stage("classify").counters["objectsAnnotated"] == 25
         assert ws.stage("score").counters["objectsAnnotated"] == 1  # the one tissue region
@@ -85,6 +87,28 @@ def test_counts_follow_the_stage(example, ihc_slide, tmp_path):
         groups = ws.summarise(layer="cells", group_by=("labels_of", "classify"))["groups"]
     counts = {group["key"]["label"]: group["count"] for group in groups}
     assert sum(counts.values()) == 25 and counts["negative"] == 13
+
+
+def test_pixel_size_warning_matches(example, tmp_path, capsys):
+    """For a slide without a usable pixel size the script prints nucleus_segmentation.py's warning, from the
+    helper the two examples share."""
+    from PIL import Image
+
+    nucleus = example.nucleus
+    assert example.resolve_pixel_size is nucleus.resolve_pixel_size
+    assert example.open_or_create_workspace is nucleus.open_or_create_workspace
+    with open(nucleus.__file__, encoding="utf-8") as f:
+        source = f.read()
+    assert 'print(f"the slide reports {what}: assuming {ASSUMED_PIXEL_UM} um; "' in source
+    assert 'f"pass --pixel-size-um to set it"' in source
+
+    path = tmp_path / "plain.png"
+    Image.new("RGB", (600, 600), (255, 255, 255)).save(path)
+    example.main([str(path), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out")])
+    reported = slideio.open_slide(str(path), "GDAL").get_scene(0).resolution[0] * 1e6
+    what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
+    assert (f"the slide reports {what}: assuming {nucleus.ASSUMED_PIXEL_UM} um; "
+            "pass --pixel-size-um to set it") in capsys.readouterr().err.splitlines()
 
 
 def test_refuses_a_non_rgb_scene(example, tmp_path):

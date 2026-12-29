@@ -143,6 +143,7 @@ import argparse
 import math
 import os
 import sys
+from typing import Optional
 
 import slideio
 from slideio_processor import (Configuration, ExportSpec, LayerRasterContent, ObjectQuery,
@@ -751,7 +752,10 @@ def run_if_needed(ws, name):
     result = ws.run_stage(name, progress=print_progress)
     print(file=sys.stderr)
     truncated = f", {result.truncated_objects} cut at the halo" if result.truncated_objects else ""
-    print(f"stage {result.name}: {result.objects_written} objects written{truncated}", flush=True)
+    annotated = (f", {result.objects_annotated} objects annotated"
+                 if result.objects_annotated else "")
+    print(f"stage {result.name}: {result.objects_written} objects written{truncated}{annotated}",
+          flush=True)
     return result
 
 
@@ -764,6 +768,33 @@ def workspace_pixel_size(scene, pixel_um):
     x, y = scene.resolution[0] * 1e6, scene.resolution[1] * 1e6
     own = x if x > 0 and math.isclose(x, y, rel_tol=1e-6) else 0.0
     return None if math.isclose(pixel_um, own, rel_tol=1e-9) else pixel_um
+
+
+def resolve_pixel_size(args, scene) -> tuple[float, Optional[float]]:
+    """The level-0 pixel size in micrometres, from --pixel-size-um, the slide or, with a
+    warning, ASSUMED_PIXEL_UM; and the workspace override (see workspace_pixel_size)."""
+    if args.pixel_size_um is not None:
+        if not math.isfinite(args.pixel_size_um) or args.pixel_size_um <= 0:
+            raise SystemExit(f"--pixel-size-um must be positive and finite, got {args.pixel_size_um}")
+        pixel_um = args.pixel_size_um
+    else:
+        pixel_um = pixel_size_um(scene)
+        if pixel_um is None:
+            reported = scene.resolution[0] * 1e6
+            what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
+            print(f"the slide reports {what}: assuming {ASSUMED_PIXEL_UM} um; "
+                  f"pass --pixel-size-um to set it", file=sys.stderr)
+            pixel_um = ASSUMED_PIXEL_UM
+    return pixel_um, workspace_pixel_size(scene, pixel_um)
+
+
+def open_or_create_workspace(args, scene, configuration, override) -> Workspace:
+    """Opens the --workspace directory when it holds something, else creates it."""
+    if os.path.isdir(args.workspace) and os.listdir(args.workspace):
+        return Workspace.open(args.workspace, slide=scene, scene=args.scene,
+                              configuration=configuration, pixel_size_um=override)
+    return Workspace.create(args.workspace, scene, scene=args.scene,
+                            configuration=configuration, pixel_size_um=override)
 
 
 def main(argv=None):
@@ -795,20 +826,7 @@ def main(argv=None):
     if args.overlay and roi is None:
         raise SystemExit("--overlay needs --roi: a whole-slide overlay of every nucleus is not readable")
 
-    if args.pixel_size_um is not None:
-        if not math.isfinite(args.pixel_size_um) or args.pixel_size_um <= 0:
-            raise SystemExit(f"--pixel-size-um must be positive and finite, got {args.pixel_size_um}")
-        pixel_um = args.pixel_size_um
-    else:
-        pixel_um = pixel_size_um(scene)
-        if pixel_um is None:
-            reported = scene.resolution[0] * 1e6
-            what = f"an implausible pixel size ({reported:g} um)" if reported > 0 else "no pixel size"
-            print(f"the slide reports {what}: assuming {ASSUMED_PIXEL_UM} um; "
-                  f"pass --pixel-size-um to set it", file=sys.stderr)
-            pixel_um = ASSUMED_PIXEL_UM
-
-    override = workspace_pixel_size(scene, pixel_um)
+    pixel_um, override = resolve_pixel_size(args, scene)
     print(f"pixel size: {pixel_um:g} um ({'override' if override is not None else 'from the slide'})",
           flush=True)
     threshold = resolve_threshold(args, mode, dtype, pixel_um)
@@ -829,12 +847,7 @@ def main(argv=None):
         print(f"tile: {tile} px (chain halo {halo} px)", flush=True)
     configuration = Configuration(tile_size=(tile, tile), tile_size_from_slide=False)
 
-    if os.path.isdir(args.workspace) and os.listdir(args.workspace):
-        ws = Workspace.open(args.workspace, slide=scene, scene=args.scene,
-                            configuration=configuration, pixel_size_um=override)
-    else:
-        ws = Workspace.create(args.workspace, scene, scene=args.scene,
-                              configuration=configuration, pixel_size_um=override)
+    ws = open_or_create_workspace(args, scene, configuration, override)
 
     with ws:
         if override is None and ws.pixel_size_overridden:
