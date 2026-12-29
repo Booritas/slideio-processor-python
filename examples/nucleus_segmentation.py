@@ -825,7 +825,7 @@ def build_parser():
                         help="diameter of the smaller nuclei to find; sets the opening, which "
                              "removes narrower objects, and how close two seeds may be; with "
                              "--seeds blob give the typical diameter, which also sets the "
-                             "largest blob scale (default %(default)s um)")
+                             "blob scales (default %(default)s um)")
     parser.add_argument("--max-nucleus-size-um", type=float, default=15.0,
                         help="largest width or height of a nucleus; a larger stained area is "
                              "removed in brightfield mode; fluorescence mode keeps clumps up to "

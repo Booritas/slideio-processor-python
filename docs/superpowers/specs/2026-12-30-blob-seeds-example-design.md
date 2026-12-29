@@ -61,7 +61,7 @@ Stages. All three are restricted to the tissue layer as today. Layers `nuclei_ma
 nuclei stage wrote.
 
 Halos. Mask: blur + adaptive window + holes + 2 × opening + large-area spacing. Seeds: blur +
-⌈3 sigmaMax⌉ + marker distance. Nuclei: blur + 2 × spacing + 1 (`pixel.math` adds none). The
+⌈3 sigmaMax⌉ + marker distance. Nuclei: blur + 4 × spacing + 1 (`pixel.math` adds none). The
 workspace has one tile size: the smallest the three halos allow, printed with all three.
 
 Printed lines. `run_if_needed` appends `, N pixels dropped` when a stage dropped pixels; the
@@ -89,8 +89,13 @@ object; sigmaMax 21 and 14 merge; sigmaMax 7 splits it 374 to 345. At 14 px and 
 whole area's response at its own scale outranks the two centres' and the max over scales keeps
 one peak. Hence the amended rule: the largest scale is the single nucleus's own,
 sigmaMax = 0.35 d; `--nucleus-diameter-um` therefore means the typical nucleus in blob mode,
-and a nucleus well above it risks a second seed from the response ring at too small a scale,
-which `--seed-floor` and the suppression distance limit. The user approved the amendment.
+and a nucleus well above it can be cut into several (flat discs of 8 µm at 3 µm: 48 nuclei for
+16; at 4 µm and above: 16). No `--seed-floor` tried corrected this; set the diameter to the
+typical nucleus. The user approved the amendment.
+
+Blob seeding loses where the staining has no clear dip between two nuclei: at centres 10 px
+apart (domes of width 8 px, a shallow dip) distance seeding splits the pair at the mask's neck
+and every blob rule tried merges it.
 
 The blob-mode nuclei halo is blur + 4 × spacing + 1 (the library's Drop-mode watershed halo),
 not 2 × spacing + 1 as first written; the one-scale case (sigmas rounding equal) is unreachable

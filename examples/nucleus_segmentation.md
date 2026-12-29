@@ -48,7 +48,8 @@ Open `out/nuclei_overlay.png` and check that the green outlines follow the nucle
 
 ## 3. What the script does
 
-The script runs two **stages** in one **workspace**.
+The script runs two **stages** in one **workspace** (four with `--seeds blob`, see
+[section 6.4](#64-blob-seeding---seeds-blob); `--refine` adds one more).
 
 | Stage | Level | What it does |
 |---|---|---|
@@ -67,6 +68,18 @@ The `nuclei` chain:
 | 6 | `pixel.remove_large_objects` | ✔ (unless `--keep-large-areas`) | ✔ | Removes areas too large to be a nucleus (or a clump); see [section 6.2](#62-large-areas) |
 | 7 | `pixel.distance_transform` | ✔ | ✔ | Gives a peak inside each nucleus and a dip where two touch |
 | 8 | `segment.watershed` | ✔ | ✔ | One marker per peak, which splits touching nuclei at the dips. It measures area and perimeter. |
+
+With `--seeds blob` three stages take the place of `nuclei`. Each starts with the smoothed
+nuclear stain, steps 1 and 2 above:
+
+| Stage | Operations after step 2 | Purpose |
+|---|---|---|
+| `nuclei_mask` | steps 3 to 6 above | The mask of the stained areas |
+| | `segment.connected_components` | Writes each area as an object, touching nuclei together |
+| `nuclei_seeds` | `pixel.blob_response` | The scale-normalised Laplacian of Gaussian, largest at a nucleus's centre at the scale matching its size |
+| | `segment.local_maxima` | One seed per maximum above `--seed-floor`; of two closer than the seed distance only the stronger is kept |
+| `nuclei` | `pixel.math` | The smoothed stain inside the mask, 0 outside |
+| | `segment.watershed` | Floods the masked stain from the seeds. A mask area no seed reaches is dropped and counted. It measures area and perimeter. |
 
 ### 3.1 Mode
 
@@ -110,7 +123,7 @@ Everything goes to `--out`, which is created if it is missing.
 | `nuclei.geojson` | One polygon per nucleus in level-0 pixel coordinates. QuPath and slideio-view can import it. |
 | `nuclei.csv` | One row per nucleus with area and perimeter, plus micrometre values, from the pixel size printed on the console |
 | `nuclei_raw.geojson` | With `--refine`: the raw nuclei before refinement (see [section 6.3](#63-refinement---refine)) |
-| `nuclei_pipeline.json` | Both stages (three with `--refine`) and the exports as a pipeline file, to run on other slides (see [section 8](#8-reusing-the-settings-on-other-slides)) |
+| `nuclei_pipeline.json` | The stages of this run (two; four with `--seeds blob`; one more with `--refine`) and the exports as a pipeline file, to run on other slides (see [section 8](#8-reusing-the-settings-on-other-slides)) |
 | `nuclei_overlay.png` | Written with `--overlay` (which needs `--roi`). Green outlines over the region, scaled to at most 2000 px wide. Fluorescence shows the nuclear channel in grey, stretched to its 99.5th percentile. With `--refine`, the raw nuclei are drawn first in red. |
 
 Console output looks like this (the numbers are illustrative):
@@ -265,7 +278,7 @@ Three sizes in micrometres set every pixel parameter of the chain:
 
 | Option | Default | Effect |
 |---|---|---|
-| `--nucleus-diameter-um` | 3 | Diameter of the smaller nuclei to find. It sets the opening (narrower objects are removed), the hole size filled, and how close two watershed seeds may be. |
+| `--nucleus-diameter-um` | 3 | Diameter of the smaller nuclei to find. It sets the opening (narrower objects are removed), the hole size filled, and how close two watershed seeds may be. With `--seeds blob` give the typical diameter instead: it also sets the blob scales ([section 6.4](#64-blob-seeding---seeds-blob)). |
 | `--max-nucleus-size-um` | 15 | Largest width or height of a nucleus. It sets the large-area removal, the watershed marker spacing and the adaptive window. |
 | `--min-area-um2` | 5 | Nuclei smaller than this are dropped. |
 
@@ -383,6 +396,116 @@ Notes:
   pale non-nuclei) would need the hematoxylin mean per raw nucleus, which the watershed
   does not record: its own input is the distance transform.
 
+### 6.4 Blob seeding (`--seeds blob`)
+
+By default the watershed takes its seeds from the shape of the mask: one per peak of the
+distance transform. Two nuclei whose union has no neck give one peak and stay one object.
+`--seeds blob` takes the seeds from the intensity of the stain instead, in both modes:
+
+```
+python examples/nucleus_segmentation.py slide.svs --workspace ws --out out \
+    --seeds blob --nucleus-diameter-um 5
+```
+
+**When to use it.** Use it for packed, touching nuclei that are each densest near the centre,
+so that the staining dips between them. On a synthetic slide, one convex stained area of
+radius 16 px with two intensity centres 14 px apart is one object with distance seeding. With
+blob seeding it is two halves of 374 and 345 px.
+
+**When not to.** Flat clumps, without a dip between the nuclei, gain nothing. Blob seeding can
+also do worse: with centres 10 px apart and only a shallow dip, it left a pair as one object
+that distance seeding split at the neck of the mask. Compare both on an overlay of the same
+region.
+
+Three stages replace the single `nuclei` stage:
+
+- `nuclei_mask` writes the stained areas, touching nuclei together. They are the areas the
+  distance transform would have received.
+- `nuclei_seeds` writes one pixel per seed.
+- `nuclei` floods the stain inside the mask from the seeds. Where each of two touching nuclei
+  has its own seed, the cut follows the intensity valley between them.
+
+[Section 3](#3-what-the-script-does) lists their operations. The sizes follow from the same
+options, with r as in [section 6.1](#61-derived-pixel-parameters):
+
+| Parameter | Formula | At 0.25 µm, defaults |
+|---|---|---|
+| Smallest blob scale (σ) | 0.42 r | 2.52 px |
+| Largest blob scale (σ) | 0.7 r, which is 0.35 × the diameter | 4.2 px |
+| Number of scales | 3 | 3 |
+| Seed distance | the marker distance, max(1, ⌊0.6 r⌋) | 3 px |
+| Seed floor | `--seed-floor` | 0 |
+| Marker spacing, minimum area | as in section 6.1 | 60 px / 180 px, 80 px |
+
+**Set `--nucleus-diameter-um` to the typical nucleus.** With distance seeding it is the
+diameter of the smaller nuclei; here it also sets the blob scales, and the default of 3 µm is
+small for many tissues. A nucleus well above the given diameter can be cut into several. On a
+synthetic slide of 16 flat discs 8 µm wide:
+
+| `--nucleus-diameter-um` | Nuclei found (16 is right) |
+|---|---|
+| 3 | 48 |
+| 4 to 8 | 16 |
+
+A larger diameter has a cost: the opening grows with it and removes small nuclei. At 5 µm and
+0.25 µm per pixel it removes objects narrower than 15 px (3.75 µm).
+
+**`--seed-floor`** is the blob response a seed must exceed. It suppresses seeds on weak texture
+and is in the units of the plane:
+
+| Mode | Unit | Default |
+|---|---|---|
+| brightfield | hematoxylin optical density | 0 |
+| fluorescence | the scene's pixel units | 0 |
+
+Start at 0. If texture inside the nuclei gives extra seeds, raise the floor in small steps
+until they are gone, and stop before the script reports many more dropped pixels. The floor
+does not repair large nuclei cut into pieces. On the discs above at 3 µm, floors from 0.05 to
+0.2 kept all 48 pieces and 0.3 removed every nucleus. Raise the diameter for those.
+
+The console reports the seeds and what they did not reach. This is the synthetic slide of
+touching pairs, 16 nuclei in 12 stained areas, with `--nucleus-diameter-um 5` and a floor of 0:
+
+```
+stage nuclei_mask: 12 objects written
+stage nuclei_seeds: 20 objects written
+stage nuclei: 16 objects written
+```
+
+With `--seed-floor 0.3`, too high for this slide, the pairs lose their seeds:
+
+```
+stage nuclei_seeds: 8 objects written
+stage nuclei: 8 objects written, 2876 pixels dropped
+```
+
+- The `objects written` of `nuclei_seeds` is the number of seeds. It includes seeds in tissue
+  outside the mask, which make no nucleus, so it can exceed the number of nuclei.
+- `pixels dropped` counts mask pixels that no seed reaches. They are left out of the result.
+  The text is absent when nothing was dropped.
+
+Notes:
+
+- `--refine` (brightfield only) may follow. The blob-seeded watershed then writes
+  `nuclei_raw`, and the refinement runs on it as in [section 6.3](#63-refinement---refine).
+- The tile line names the halo of each stage, and the widest one sets the tile. With
+  `--max-nucleus-size-um 35` at 0.25 µm:
+
+  ```
+  tile: 920 px (halos: nuclei_mask 163, nuclei_seeds 19, nuclei 564 px)
+  ```
+
+  | Stage | Halo |
+  |---|---|
+  | `nuclei_mask` | blur 3, hole size, 2 × opening radius, large-area limit, and half the adaptive window with `adaptive` |
+  | `nuclei_seeds` | blur 3, ⌈3 × largest blob scale⌉, seed distance |
+  | `nuclei` | blur 3, 4 × marker spacing + 1 |
+
+  The watershed's own halo is 4 × the marker spacing here, against 2 × with distance seeding,
+  because it drops the pixels no seed reaches instead of failing the run. A large
+  `--max-nucleus-size-um` therefore shrinks the tile sooner.
+- Without `--seeds blob`, `--seed-floor` is refused, and a negative floor always is.
+
 ## 7. Workspace and re-runs
 
 `--workspace` is created when it is missing and reused when it exists. Each stage is
@@ -395,9 +518,17 @@ compared with the one stored there:
 So when you tune the threshold, only `nuclei` runs again; the tissue detection is kept. Use
 a separate workspace for each slide (and scene).
 
+With `--seeds blob`, a new threshold runs `nuclei_mask` and `nuclei` again and keeps the seeds.
+A new `--seed-floor` runs `nuclei_seeds` and `nuclei` again and keeps the mask.
+
+One workspace can switch between `--seeds distance` and `--seeds blob`. The switch replaces the
+`nuclei` stage and its result. The `nuclei_mask` and `nuclei_seeds` stages stay in the
+workspace after a switch to `distance`, and a switch back reuses them when their parameters are
+unchanged.
+
 ## 8. Reusing the settings on other slides
 
-`nuclei_pipeline.json` holds both stages and the exports. Run it on another slide without
+`nuclei_pipeline.json` holds the stages of the last run and the exports. Run it on another slide without
 this script:
 
 ```
@@ -416,6 +547,11 @@ With `--refine`, the clump bound in the file is a fixed area from the first slid
 raw nucleus (an `atLeast` area bound on the `clumps` query). On a slide with other nucleus
 sizes, regenerate the file there with the script.
 
+With `--seeds blob` the file holds four stages, five with `--refine`. Stages that an earlier run
+in the other seeding mode left in the workspace are not in the file. The blob scales and the
+seed floor in it are fixed values too: the floor was chosen for the first slide's staining, so
+check it on the new slide.
+
 The tile size is not in the file either. If the script printed a tile below 1024 px, the
 chain's halo is wide, and the command-line tool, which uses the slide's own tile size or 1024 px,
 may refuse the run as above the memory ceiling.
@@ -430,6 +566,9 @@ may refuse the run as above the memory ceiling.
 | Faint nuclei missed | Threshold too high | `otsu`, a lower `--threshold-percentile`, `--threshold-cut 1`, or a lower fixed value |
 | Small nuclei missed | `--nucleus-diameter-um` too large, so the opening removes them | Lower it (lymphocytes are about 5–7 µm; 3 µm is permissive) |
 | Large nuclei split into pieces | Marker distance too small for them | Raise `--nucleus-diameter-um` (for example 4) |
+| Nuclei over-split with `--seeds blob` | `--nucleus-diameter-um` below the typical nucleus, so the blob scales are too small | Raise it to the typical nucleus diameter. `--seed-floor` does not help for large flat nuclei; it can remove extra seeds on weak texture. |
+| Nuclei missing with `--seeds blob`, `pixels dropped` printed | No seed reaches them: their blob response is not above `--seed-floor` | Lower `--seed-floor` |
+| Touching pairs that `--seeds blob` does not split | No clear intensity dip between the two nuclei | `--seeds distance`, or `--refine` (brightfield) |
 | Large nuclei missing (brightfield) | Wider than `--max-nucleus-size-um`, so removed | Raise it (for example 20–25 for tumour nuclei) |
 | The run fails at `segment.watershed` | `--keep-large-areas` with a large stained area | Drop `--keep-large-areas` |
 | `above the memory ceiling` naming a tile grown by the chain's halo | `--max-nucleus-size-um` so large at this pixel size that even the 256 px minimum tile does not fit | Lower `--max-nucleus-size-um` (see [section 6.1](#61-derived-pixel-parameters)) |
@@ -474,10 +613,12 @@ python examples/nucleus_segmentation.py TCGA-AO-A0J2-01A-01-BSA.tif --workspace 
 | `--nuclear-channel` | DAPI/Hoechst by name | Fluorescence: channel index or name |
 | `--nuclear-threshold` | — | Fluorescence spelling of `--threshold-value` |
 | `--nuclear-offset` | — | Fluorescence spelling of `--threshold-offset` |
-| `--nucleus-diameter-um` | 3 | Smaller nucleus diameter |
+| `--nucleus-diameter-um` | 3 | Smaller nucleus diameter; with `--seeds blob` the typical one |
 | `--max-nucleus-size-um` | 15 | Largest nucleus width or height |
 | `--remove-large-areas` / `--keep-large-areas` | remove | Brightfield: large-area removal on or off |
 | `--min-area-um2` | 5 | Smallest nucleus kept |
+| `--seeds` | `distance` | Where the watershed's seeds come from: `distance` (peaks of the distance transform) or `blob` (peaks of the stain's blob response) ([section 6.4](#64-blob-seeding---seeds-blob)) |
+| `--seed-floor` | 0 | With `--seeds blob`: the blob response a seed must exceed, in optical density (brightfield) or pixel units (fluorescence); not negative |
 | `--refine` | off | Brightfield: refine the nuclei, splitting clumps ([section 6.3](#63-refinement---refine)) |
 | `--clump-area-factor` | 1.8 | With `--refine`: a clump is at least this times the median area (above 1) |
 | `--neck-ratio` | 0.85 | With `--refine`: largest cut width per narrower piece width kept as a split (0 to 1) |
