@@ -74,7 +74,10 @@ class StageRunResult:
     The last three come from an import stage: objects_imported the objects the file gave,
     labels_registered the labels a Permissive import added to the vocabulary,
     features_skipped the GeoJSON features without a supported geometry or, for a label mask,
-    the truncated objects; 0 for a stage with a pipeline."""
+    the truncated objects; 0 for a stage with a pipeline. The last two come from an object
+    stage (an object rule): objects_annotated the objects the rule annotated,
+    objects_skipped those it left alone; together they are the objects the selection
+    matched; 0 for a stage with a pipeline or an import."""
 
     name: str
     rerun: bool
@@ -88,6 +91,8 @@ class StageRunResult:
     objects_imported: int
     labels_registered: int
     features_skipped: int
+    objects_annotated: int
+    objects_skipped: int
 
 
 def _name(value, what="the name"):

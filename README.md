@@ -139,6 +139,8 @@ pipeline.require("mylab.models")          # the module that defines NucleiSegmen
   `describe(name)` one; the `parameters` member is a JSON Schema. A Python class contributes its
   `description` and, per parameter, what its `Parameter` declares; a value outside a declared
   range or not among the choices is refused before the run.
+  `catalog()` lists the object rules after the operations, `registered_rules()` names them, and
+  `describe("object.score")` works for a rule too.
 - **Labels and halo.** With `Output.LABELS`, an object that touches a halo edge inside the level
   is dropped and counted in `truncated_objects`. Set `halo` at least as large as the largest
   object.

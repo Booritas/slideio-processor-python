@@ -349,17 +349,26 @@ def registered_operations():
     return list(_native._catalog_names())
 
 
+def registered_rules():
+    """The names of the object rules in the library's operation catalog, in its order."""
+    return list(_native._catalog_rule_names())
+
+
 def catalog() -> list:
-    """Every operation in the library's catalog, built-in and Python, as the library describes
-    it: a list of dicts in registered_operations() order, each with the keys name, description,
-    arity, supportedTypes, requiresUniformTypes, halo, producesObjects, isDeterministic, origin,
-    correctnessReference, complexityNote, outputPlaneCount, figuresFor and parameters (a JSON
-    Schema of the parameter object). Read from the library on every call."""
+    """Every operation and object rule in the library's catalog, as the library describes them:
+    a list of dicts, first the operations (built-in and Python) in registered_operations()
+    order, then the rules in registered_rules() order. An operation has the keys name,
+    kind ("operation"), description, arity, supportedTypes, requiresUniformTypes, halo,
+    producesObjects, isDeterministic, origin, correctnessReference, complexityNote, outputPlaneCount,
+    figuresFor and parameters (a JSON Schema of the parameter object). A rule has the keys
+    name, kind ("objectRule"), description, correctnessReference, figuresFor and parameters.
+    Read from the library on every call."""
     return json.loads(_native._describe_all())
 
 
 def describe(name) -> dict:
-    """The catalog() entry of one operation; InvalidArgumentError names an unknown name."""
+    """The catalog() entry of one operation or object rule; InvalidArgumentError names an
+    unknown name."""
     _text(name, "an operation name")
     if not name:
         raise InvalidArgumentError(f"an operation name must not be empty: {name!r}")

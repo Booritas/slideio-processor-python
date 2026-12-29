@@ -224,13 +224,15 @@ struct StageRunRow {
     int64_t objectsImported = 0;
     int64_t labelsRegistered = 0;
     int64_t featuresSkipped = 0;
+    int64_t objectsAnnotated = 0;
+    int64_t objectsSkipped = 0;
 };
 
 // Runs a stage with the GIL released for the whole library run (the name lookup and the
 // runner's construction included: both read the workspace). Returns (name, rerun,
 // objects_written, edges_asserted, truncated_objects, dropped_pixels, removed_objects,
 // kept_whole_objects, oversize_objects, objects_imported, labels_registered,
-// features_skipped).
+// features_skipped, objects_annotated, objects_skipped).
 py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::object& progress,
                    sp::CancellationSource& source) {
     std::unique_ptr<PythonProgress> observer;
@@ -258,6 +260,8 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
             row.objectsImported = runner.objectsImported();
             row.labelsRegistered = runner.labelsRegistered();
             row.featuresSkipped = runner.featuresSkipped();
+            row.objectsAnnotated = runner.objectsAnnotated();
+            row.objectsSkipped = runner.objectsSkipped();
         } catch (...) {
             failure = std::current_exception();
         }
@@ -270,7 +274,8 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
     if (failure) std::rethrow_exception(failure);
     return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects,
                           row.droppedPixels, row.removedObjects, row.keptWholeObjects, row.oversizeObjects,
-                          row.objectsImported, row.labelsRegistered, row.featuresSkipped);
+                          row.objectsImported, row.labelsRegistered, row.featuresSkipped,
+                          row.objectsAnnotated, row.objectsSkipped);
 }
 
 } // namespace

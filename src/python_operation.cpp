@@ -613,13 +613,23 @@ void bindOperations(py::module_& m) {
         },
         "The catalog's operation names, in its order.");
     m.def(
+        "_catalog_rule_names",
+        []() {
+            const sp::OperationCatalog& catalog = sp::OperationCatalog::instance();
+            std::vector<std::string> names;
+            for (int32_t i = 0; i < catalog.ruleCount(); ++i) names.emplace_back(catalog.ruleNameAt(i));
+            return names;
+        },
+        py::call_guard<py::gil_scoped_release>(), "The catalog's object rule names, in its order.");
+    m.def(
         "_describe_all",
         []() {
             return readLibraryText([](char* buffer, int32_t capacity) {
                 return sp::OperationCatalog::instance().describeAll(buffer, capacity);
             });
         },
-        py::call_guard<py::gil_scoped_release>(), "The library's JSON array describing every operation.");
+        py::call_guard<py::gil_scoped_release>(),
+        "The library's JSON array describing every operation and object rule.");
     m.def(
         "_describe",
         [](const std::string& name) {
@@ -628,7 +638,7 @@ void bindOperations(py::module_& m) {
             });
         },
         py::arg("name"), py::call_guard<py::gil_scoped_release>(),
-        "The library's JSON object describing one operation.");
+        "The library's JSON object describing one operation or object rule.");
     m.def(
         "_is_python_operation",
         [](const std::string& name) {

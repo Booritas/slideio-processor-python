@@ -13,24 +13,39 @@ from slideio_processor import (
     catalog,
     describe,
     registered_operations,
+    registered_rules,
 )
 from support.pipelines import one_stage_pipeline
 
-_KEYS = ["name", "description", "arity", "supportedTypes", "requiresUniformTypes", "halo", "producesObjects",
+_KEYS = ["name", "kind", "description", "arity", "supportedTypes", "requiresUniformTypes", "halo", "producesObjects",
          "isDeterministic", "origin", "correctnessReference", "complexityNote", "outputPlaneCount", "figuresFor",
          "parameters"]
+_RULE_KEYS = ["name", "kind", "description", "correctnessReference", "figuresFor", "parameters"]
 
 
 def test_catalog_lists_every_registered_operation_in_order():
     entries = catalog()
-    assert [e["name"] for e in entries] == registered_operations()
+    assert [e["name"] for e in entries] == registered_operations() + registered_rules()
     for entry in entries:
-        assert list(entry) == _KEYS
+        assert list(entry) == (_RULE_KEYS if entry.get("kind") == "objectRule" else _KEYS)
+        assert entry["kind"] == ("objectRule" if entry["name"] in registered_rules() else "operation")
         schema = entry["parameters"]
         assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
         assert schema["type"] == "object"
         assert schema["additionalProperties"] is False
         assert isinstance(schema["properties"], dict)
+
+
+def test_registered_rules_names_the_two_rules():
+    # The catalog keeps rules in a map: name order.
+    assert registered_rules() == ["object.score", "object.threshold_classes"]
+
+
+def test_describe_a_rule():
+    entry = describe("object.score")
+    assert entry["kind"] == "objectRule"
+    assert set(entry["parameters"]["properties"]) == {"cells", "classes", "classMeasurement", "bins",
+                                                      "positiveFrom", "prefix", "minimumCells"}
 
 
 def test_describe_one_builtin():

@@ -72,7 +72,10 @@ class StageResult:
     GeoJSON features without a supported geometry or, for a label mask, the truncated objects.
     All three are 0 for a stage with a pipeline and when ran is False. A file changed under the
     same path does not make an import stage stale: to re-import it, call
-    Workspace.run_stage() again, or Workspace.mark_stale() before the run."""
+    Workspace.run_stage() again, or Workspace.mark_stale() before the run.
+    objects_annotated counts the objects an object stage's rule annotated and objects_skipped
+    those it left alone; both are 0 for a stage with a pipeline or an import and when ran is
+    False."""
 
     name: str
     ran: bool
@@ -85,6 +88,8 @@ class StageResult:
     objects_imported: int
     labels_registered: int
     features_skipped: int
+    objects_annotated: int
+    objects_skipped: int
 
 
 @dataclasses.dataclass(frozen=True)

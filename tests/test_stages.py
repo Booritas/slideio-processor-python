@@ -496,7 +496,8 @@ def test_stage_info_outcome_and_counters(nuclei_workspace):
     assert info.counters["objectsWritten"] == 9
     assert list(info.counters) == ["objectsWritten", "edgesAsserted", "derivedEdges", "truncatedObjects",
                                    "droppedPixels", "removedObjects", "keptWholeObjects", "oversizeObjects",
-                                   "objectsImported", "labelsRegistered", "featuresSkipped"]
+                                   "objectsImported", "labelsRegistered", "featuresSkipped",
+                                   "objectsAnnotated", "objectsSkipped"]
 
 
 def test_pending_stage_has_no_outcome_or_counters(blob_slide, tmp_path):
