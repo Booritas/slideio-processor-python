@@ -48,7 +48,7 @@ as today) and L the largest nucleus size in level pixels (`max(2 r, D / px)`):
 | Parameter | Value |
 |---|---|
 | `sigmaMinPx` | 0.42 r (= 0.35 × 0.6 × 2r) |
-| `sigmaMaxPx` | 0.35 L |
+| `sigmaMaxPx` | 0.35 × 2 r = 0.7 r (the typical nucleus's own scale; **amended 2026-12-30** from 0.35 L, which merged every measured pair: see Measurements) |
 | `scales` | 3, or 1 when the two sigmas round equal to one decimal |
 | `polarity` | `"Bright"` (hematoxylin OD and nuclear channels are bright at nuclei) |
 | `minimumDistancePx` | today's marker distance, `max(1, int(0.6 r))` |
@@ -76,6 +76,25 @@ two unchanged ones in distance mode; the halos against the library. End to end: 
 slide with pairs of overlapping nuclei whose intensity dips between them, which `distance`
 merges and `blob` splits; a floor that suppresses every seed drops and counts the area; the
 pipeline file carries the run's stages; a rerun is up to date.
+
+## Measurements (2026-12-30, sizing spikes)
+
+Synthetic H&E at 0.25 µm, `--nucleus-diameter-um 5` (r = 10 px), `--hematoxylin-threshold
+0.3`. Pairs of discs of radius 12 with Gaussian stain domes, centres 14 and 16 px apart: the
+design's sigmaMax = 0.35 L = 21 px merged every pair; 14 px (0.35 × 2d) and 7 px (0.35 × d)
+split them as the distance seeding does. On the feature's own geometry, one convex disc of
+radius 16 in plateau purple (150, 110, 180), OD 0.36 after the blur, with two domes of width
+4 px at ±7 px peaking at (70, 40, 120), OD 0.83, valley OD 0.48: distance seeding gives one
+object; sigmaMax 21 and 14 merge; sigmaMax 7 splits it 374 to 345. At 14 px and above the
+whole area's response at its own scale outranks the two centres' and the max over scales keeps
+one peak. Hence the amended rule: the largest scale is the single nucleus's own,
+sigmaMax = 0.35 d; `--nucleus-diameter-um` therefore means the typical nucleus in blob mode,
+and a nucleus well above it risks a second seed from the response ring at too small a scale,
+which `--seed-floor` and the suppression distance limit. The user approved the amendment.
+
+The blob-mode nuclei halo is blur + 4 × spacing + 1 (the library's Drop-mode watershed halo),
+not 2 × spacing + 1 as first written; the one-scale case (sigmas rounding equal) is unreachable
+since sigmaMax − sigmaMin ≥ 0.28 r ≥ 0.56.
 
 ## Left to the builder
 

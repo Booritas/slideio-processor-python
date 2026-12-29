@@ -440,10 +440,11 @@ def removes_large_areas(args, mode):
 def seed_parameters(pixel_um, args, mode):
     """The seeds chain's pixel parameters (--seeds blob) and its halo. A disc of radius R
     answers most at the scale R / sqrt(2), 0.35 of its diameter; the scales run from a nucleus
-    of 0.6 times the typical diameter to the largest one."""
+    of 0.6 times --nucleus-diameter-um to one of that diameter. A larger scale would answer to
+    two touching nuclei as one blob and merge their seeds."""
     p = nuclei_parameters(pixel_um, args, mode)
     sigma_min = 0.42 * p["radius"]
-    sigma_max = 0.35 * p["largest"]
+    sigma_max = 0.7 * p["radius"]
     return {
         "sigma_min": sigma_min,
         "sigma_max": sigma_max,
@@ -822,8 +823,9 @@ def build_parser():
                              "scene's pixel units")
     parser.add_argument("--nucleus-diameter-um", type=float, default=3.0,
                         help="diameter of the smaller nuclei to find; sets the opening, which "
-                             "removes narrower objects, and how close two seeds may be "
-                             "(default %(default)s um)")
+                             "removes narrower objects, and how close two seeds may be; with "
+                             "--seeds blob give the typical diameter, which also sets the "
+                             "largest blob scale (default %(default)s um)")
     parser.add_argument("--max-nucleus-size-um", type=float, default=15.0,
                         help="largest width or height of a nucleus; a larger stained area is "
                              "removed in brightfield mode; fluorescence mode keeps clumps up to "

@@ -618,17 +618,19 @@ def test_seed_floor_is_a_finite_number(parse, capsys, value):
 
 
 def test_seed_parameters_at_quarter_micron(example, parse):
-    # d = 3 um and D = 15 um at 0.25 um: r = 6 and L = 60 level pixels.
+    # d = 3 um at 0.25 um: r = 6 level pixels. The largest nucleus size plays no part.
     args = parse("--seeds", "blob", "--seed-floor", "0.2")
     s = example.seed_parameters(0.25, args, "brightfield")
-    assert s["sigma_min"] == pytest.approx(2.52) and s["sigma_max"] == pytest.approx(21.0)
+    assert s["sigma_min"] == pytest.approx(2.52) and s["sigma_max"] == pytest.approx(4.2)
     assert s["scales"] == 3 and s["minimum_distance"] == 3 and s["minimum_value"] == 0.2
-    assert s["halo"] == 3 + 63 + 3
+    assert s["halo"] == 3 + 13 + 3
+    wide = parse("--seeds", "blob", "--seed-floor", "0.2", "--max-nucleus-size-um", "35")
+    assert example.seed_parameters(0.25, wide, "brightfield") == s
     assert example.seed_parameters(0.25, parse("--seeds", "blob"), "brightfield")["minimum_value"] == 0.0
 
 
 def test_seed_parameters_at_the_smallest_sizes(example, parse):
-    # r is at least 2 and L at least 2 r, so the sigmas never come closer than 0.84 and 1.4:
+    # r is at least 2, so the sigmas never come closer than 0.84 and 1.4:
     # no pair of sizes reaches the one-scale case.
     args = parse("--seeds", "blob", "--nucleus-diameter-um", "1", "--max-nucleus-size-um", "1")
     s = example.seed_parameters(1.0, args, "brightfield")
@@ -645,7 +647,7 @@ def test_blob_definitions_brightfield(example, parse):
                                     "pixel.remove_large_objects", "segment.connected_components"]
     assert _names(seeds) == _HEAD + ["pixel.blob_response", "segment.local_maxima"]
     ops = dict(seeds.pipeline.operations)
-    assert ops["pixel.blob_response"] == {"sigmaMinPx": pytest.approx(2.52), "sigmaMaxPx": pytest.approx(21.0),
+    assert ops["pixel.blob_response"] == {"sigmaMinPx": pytest.approx(2.52), "sigmaMaxPx": pytest.approx(4.2),
                                           "scales": 3, "polarity": "Bright"}
     assert ops["segment.local_maxima"] == {"minimumDistancePx": 3, "minimumValue": 0.0}
     assert _names(nuclei) == _HEAD + ["pixel.math", "segment.watershed"]
@@ -701,7 +703,7 @@ def test_stage_halos_by_mode(example, parse):
     args = parse("--seeds", "blob")
     halos = example.stage_halos(0.25, args, "brightfield", _FIXED)
     # nuclei: blur 3, watershed 4 x 60 + 1 (with unreachedForeground Drop).
-    assert halos == {example.MASK: 83, example.SEEDS: 69, example.NUCLEI: 244}
+    assert halos == {example.MASK: 83, example.SEEDS: 19, example.NUCLEI: 244}
     distance = parse()
     assert example.stage_halos(0.25, distance, "brightfield", _FIXED) == {
         example.NUCLEI: example.chain_halo_px(0.25, distance, "brightfield", _FIXED)}
@@ -715,21 +717,24 @@ def test_tile_follows_the_widest_halo(example, large_stained_slide, tmp_path, ca
     example.main([str(large_stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
                   "--pixel-size-um", "0.25", "--max-nucleus-size-um", "35", "--seeds", "blob",
                   "--hematoxylin-threshold", "0.3"])
-    assert ("tile: 920 px (halos: nuclei_mask 163, nuclei_seeds 153, nuclei 564 px)"
+    assert ("tile: 920 px (halos: nuclei_mask 163, nuclei_seeds 19, nuclei 564 px)"
             in capsys.readouterr().out.splitlines())
-    assert example.tile_size_px(163) == example.tile_size_px(153) == 1024
+    assert example.tile_size_px(163) == example.tile_size_px(19) == 1024
 
 
 def test_blob_halos_match_the_library(example, large_stained_slide, tmp_path, capsys):
     """After a blob run, each stage is run again under a memory ceiling no tile fits, and the
-    library's refusal names the side of a tile grown by the stage's halo."""
+    library's refusal names the side of a tile grown by the stage's halo. The diameter is the
+    discs' own, 8 um: at the default 3 um the blob scales are too small for them, and each disc
+    is cut into 3 nuclei (measured)."""
     from slideio_processor import Configuration, Workspace
     from slideio_processor.errors import StageError
 
     argv = [str(large_stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
-            "--pixel-size-um", "0.25", "--seeds", "blob", "--hematoxylin-threshold", "0.3"]
+            "--pixel-size-um", "0.25", "--seeds", "blob", "--hematoxylin-threshold", "0.3",
+            "--nucleus-diameter-um", "8"]
     example.main(argv)
-    assert "tile: 1024 px (halos: nuclei_mask 83, nuclei_seeds 69, nuclei 244 px)" in capsys.readouterr().out
+    assert "tile: 1024 px (halos: nuclei_mask 115, nuclei_seeds 46, nuclei 244 px)" in capsys.readouterr().out
     assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 16
 
     halos = example.stage_halos(0.25, example.build_parser().parse_args(argv), "brightfield", _FIXED)
