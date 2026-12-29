@@ -70,22 +70,27 @@ def _parameter(key, value):
         return value
     if isinstance(value, numbers.Integral):
         if not _INT64_MIN <= int(value) <= _INT64_MAX:
-            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds an int out of the 64-bit range")
+            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds an int out of the 64-bit range, "
+                                       f"got {value!r}")
         return int(value)
     if isinstance(value, numbers.Real):
-        value = float(value)
-        if not math.isfinite(value):
-            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number")
-        return value
+        number = float(value)
+        if not math.isfinite(number):
+            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number, got {value!r}")
+        return number
     if isinstance(value, (list, tuple)):
         result = []
         for item in value:
             if isinstance(item, bool) or not isinstance(item, numbers.Real):
                 raise TypeError(f"PipelineSpec: parameter {key!r} holds a list with a non-number {item!r}")
-            item = float(item)
-            if not math.isfinite(item):
-                raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number")
-            result.append(item)
+            try:
+                number = float(item)
+            except OverflowError:
+                raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a number out of the float range, "
+                                           f"got {item!r}") from None
+            if not math.isfinite(number):
+                raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number, got {item!r}")
+            result.append(number)
         return result
     raise TypeError(f"PipelineSpec: parameter {key!r} must be a bool, int, float, str or a list of numbers, "
                     f"got {value!r}")
@@ -519,7 +524,7 @@ class ObjectRule:
         the stage whose value of the measurement is read."""
         parameters = {
             "measurement": _rule_text(measurement, "parameter 'measurement'"),
-            "cutoffs": [float(item) for item in _rule_list("cutoffs", cutoffs, numbers.Real, "number")],
+            "cutoffs": _rule_list("cutoffs", cutoffs, numbers.Real, "number"),
             "classes": _rule_list("classes", classes, str, "string"),
             "missing": _rule_text(missing, "parameter 'missing'")}
         if _rule_text(source, "parameter 'source'"):

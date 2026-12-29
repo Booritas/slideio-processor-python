@@ -169,3 +169,17 @@ def test_pipeline_file_round_trips_an_object_stage(nuclei_workspace, tmp_path, b
     run = SlideRun(PipelineFile.from_json(text), blob_slide, tmp_path / "fresh_ws", tmp_path / "fresh_out").run()
     stage = next(s for s in run.stages if s.name == "classify")
     assert stage.objects_annotated == 9
+
+
+@pytest.mark.parametrize("build, key, bad", [
+    (lambda: ObjectRule("o", {"a": float("nan")}), "a", float("nan")),
+    (lambda: ObjectRule("o", {"a": [1, float("inf")]}), "a", float("inf")),
+    (lambda: ObjectRule("o", {"a": 2**63}), "a", 2**63),
+    (lambda: ObjectRule("o", {"a": [10**400]}), "a", 10**400),
+    (lambda: ObjectRule.threshold_classes("m", [10**400], ["a", "b"]), "cutoffs", 10**400),
+    (lambda: ObjectRule.threshold_classes("m", [float("nan")], ["a", "b"]), "cutoffs", float("nan")),
+])
+def test_rule_number_refusals_name_the_value(build, key, bad):
+    with pytest.raises(InvalidArgumentError, match=f"^ObjectRule: parameter '{key}' ") as info:
+        build()
+    assert repr(bad) in str(info.value)
