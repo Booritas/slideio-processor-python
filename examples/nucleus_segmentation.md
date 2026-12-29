@@ -77,7 +77,7 @@ nuclear stain, steps 1 and 2 above:
 | `nuclei_mask` | steps 3 to 6 above | The mask of the stained areas |
 | | `segment.connected_components` | Writes each area as an object, touching nuclei together |
 | `nuclei_seeds` | `pixel.blob_response` | The scale-normalised Laplacian of Gaussian, largest at a nucleus's centre at the scale matching its size |
-| | `segment.local_maxima` | One seed per maximum above `--seed-floor`; of two closer than the seed distance only the stronger is kept |
+| | `segment.local_maxima` | One seed per maximum above `--seed-floor`; of two within the seed distance only the stronger is kept |
 | `nuclei` | `pixel.math` | The smoothed stain inside the mask, 0 outside |
 | | `segment.watershed` | Floods the masked stain from the seeds. A mask area no seed reaches is dropped and counted. It measures area and perimeter. |
 
@@ -310,9 +310,10 @@ sizes; lower `--max-nucleus-size-um` then.
 
 ### 6.2 Large areas
 
-`segment.watershed` fails the whole run when part of the foreground is not reachable from
-any marker within the marker spacing, since a tile could not decide it. The chain is built so
-that this does not happen:
+With distance seeding, `segment.watershed` fails the whole run when part of the foreground is
+not reachable from any marker within the marker spacing, since a tile could not decide it.
+(With `--seeds blob` it drops and counts that part instead; see
+[section 6.4](#64-blob-seeding---seeds-blob).) The chain is built so that this does not happen:
 
 - the opening removes whatever would get no marker;
 - `pixel.remove_large_objects` removes every connected area wider or taller than the spacing.
@@ -325,7 +326,8 @@ The spacing differs by mode:
     nuclei. Any nucleus touching such an area goes with it.
   - If the threshold is far too low, nuclei merge into large areas and *disappear* instead
     of failing the run. A sudden drop in the count is the sign.
-  - `--keep-large-areas` leaves the step out. Such an area then fails the run instead.
+  - `--keep-large-areas` leaves the step out. Such an area then fails the run instead,
+    except with `--seeds blob` ([section 6.4](#64-blob-seeding---seeds-blob)).
     (`--remove-large-areas` is the default, spelled out.)
 - **Fluorescence**
   - Packed nuclei often touch, so the spacing is 3 × `--max-nucleus-size-um`. A clump up to
@@ -339,8 +341,8 @@ The spacing differs by mode:
 
 The watershed splits touching nuclei at the dips of the distance transform. Two nuclei that
 overlap so much that their union has a single peak stay one object, about twice the size of
-a nucleus. `--refine` (brightfield only) adds a third stage that looks at such objects again
-with `segment.refine_objects`:
+a nucleus. `--refine` (brightfield only) adds a stage (the third, or the fifth with
+`--seeds blob`) that looks at such objects again with `segment.refine_objects`:
 
 ```
 python examples/nucleus_segmentation.py slide.svs --workspace ws --out out --refine
@@ -394,7 +396,8 @@ Notes:
   `nuclei_pipeline.json`, and an earlier `nuclei_raw.geojson` in `--out` is not removed.
 - The refinement selects clumps by area only. A selection by stain intensity (to remove
   pale non-nuclei) would need the hematoxylin mean per raw nucleus, which the watershed
-  does not record: its own input is the distance transform.
+  does not record: its own input is the distance transform, or with `--seeds blob` the masked
+  stain, of which the script records no mean.
 
 ### 6.4 Blob seeding (`--seeds blob`)
 
@@ -480,9 +483,11 @@ stage nuclei: 8 objects written, 2876 pixels dropped
 ```
 
 - The `objects written` of `nuclei_seeds` is the number of seeds. It includes seeds in tissue
-  outside the mask, which make no nucleus, so it can exceed the number of nuclei.
+  outside the mask, which make no nucleus, and seeds whose piece is smaller than
+  `--min-area-um2`, which is left out. It can therefore exceed the number of nuclei.
 - `pixels dropped` counts mask pixels that no seed reaches. They are left out of the result.
-  The text is absent when nothing was dropped.
+  Pieces below `--min-area-um2` are not in this count. The text is absent when nothing was
+  dropped.
 
 Notes:
 
@@ -503,7 +508,12 @@ Notes:
 
   The watershed's own halo is 4 × the marker spacing here, against 2 × with distance seeding,
   because it drops the pixels no seed reaches instead of failing the run. A large
-  `--max-nucleus-size-um` therefore shrinks the tile sooner.
+  `--max-nucleus-size-um` therefore shrinks the tile sooner, except with
+  `--threshold-method adaptive` in brightfield, where the halo of distance seeding is wider
+  (with the default large-area removal).
+- With `--seeds blob`, `--keep-large-areas` does not fail the run. The part of a large area
+  within the marker spacing of a seed is written as objects, and the rest is counted in
+  `pixels dropped`. A fold can therefore come out as nuclei.
 - Without `--seeds blob`, `--seed-floor` is refused, and a negative floor always is.
 
 ## 7. Workspace and re-runs
@@ -567,10 +577,10 @@ may refuse the run as above the memory ceiling.
 | Small nuclei missed | `--nucleus-diameter-um` too large, so the opening removes them | Lower it (lymphocytes are about 5–7 µm; 3 µm is permissive) |
 | Large nuclei split into pieces | Marker distance too small for them | Raise `--nucleus-diameter-um` (for example 4) |
 | Nuclei over-split with `--seeds blob` | `--nucleus-diameter-um` below the typical nucleus, so the blob scales are too small | Raise it to the typical nucleus diameter. `--seed-floor` does not help for large flat nuclei; it can remove extra seeds on weak texture. |
-| Nuclei missing with `--seeds blob`, `pixels dropped` printed | No seed reaches them: their blob response is not above `--seed-floor` | Lower `--seed-floor` |
-| Touching pairs that `--seeds blob` does not split | No clear intensity dip between the two nuclei | `--seeds distance`, or `--refine` (brightfield) |
+| Nuclei missing with `--seeds blob`, `pixels dropped` printed | No seed reaches them. Usually their blob response is not above `--seed-floor`. With `--keep-large-areas`, parts of a large area farther than the marker spacing from every seed are dropped too. | Lower `--seed-floor` if it is above 0; drop `--keep-large-areas` |
+| Touching pairs that `--seeds blob` does not split | No clear intensity dip between the two nuclei | `--seeds distance`, or `--refine` (brightfield), with a lower `--clump-area-factor` if the pair is below 1.8 times the median area |
 | Large nuclei missing (brightfield) | Wider than `--max-nucleus-size-um`, so removed | Raise it (for example 20–25 for tumour nuclei) |
-| The run fails at `segment.watershed` | `--keep-large-areas` with a large stained area | Drop `--keep-large-areas` |
+| The run fails at `segment.watershed` | `--keep-large-areas` with a large stained area, with distance seeding | Drop `--keep-large-areas` |
 | `above the memory ceiling` naming a tile grown by the chain's halo | `--max-nucleus-size-um` so large at this pixel size that even the 256 px minimum tile does not fit | Lower `--max-nucleus-size-um` (see [section 6.1](#61-derived-pixel-parameters)) |
 | `cannot tell the nuclear channel` | No single DAPI/Hoechst channel name | `--nuclear-channel <index or name>` |
 | `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |

@@ -70,7 +70,8 @@ and writes:
 The parameters in pixels follow from the slide's pixel size and three sizes in micrometres:
 the typical nucleus diameter, the largest nucleus, and the smallest kept. segment.watershed
 refuses, and so fails the whole run, any foreground no marker within maximumMarkerSpacingPx
-reaches, since a tile could not decide it. The chain is set up so that this does not happen
+reaches, since a tile could not decide it (with --seeds blob it drops and counts that
+foreground instead). The chain is set up so that this does not happen
 (see nuclei_parameters): the opening removes what would get no marker, and
 pixel.remove_large_objects removes, before the distance transform, every connected area
 wider or taller than the spacing, so whatever reaches the watershed is within it.
@@ -81,7 +82,8 @@ a clump of touching nuclei that wide. Such an area is removed whole, with any nu
 touching it, even at a corner: if the threshold is far too low, nuclei merge into large
 areas and disappear rather than failing the run. Compare the nucleus count on an overlay
 when changing it. --keep-large-areas leaves the step out, and such an area then fails the
-run. In fluorescence mode packed nuclei often touch, so the spacing is CLUMP_FACTOR (3)
+run; with --seeds blob the part of it near a seed is written as objects and the rest dropped.
+In fluorescence mode packed nuclei often touch, so the spacing is CLUMP_FACTOR (3)
 times --max-nucleus-size-um: a clump up to that wide is split at its peaks, and only a
 larger bright area (a fold, a long strand) is removed. A smaller non-nucleus object, a short
 strand along the tissue edge for one, is kept and segmented as an object.
@@ -574,7 +576,8 @@ def mask_chain(roi, pixel_um, args, mode, channel, threshold):
                  iterations=1))
     if removes_large_areas(args, mode):
         # An area wider or taller than the spacing (a fold, a keratin band, a bright strand)
-        # would get markers that cannot cover it, and fail the run; removing it keeps every
+        # would get markers that cannot cover it, and fail the run (with --seeds blob, be cut
+        # short); removing it keeps every
         # remaining object within the watershed's marker spacing. In brightfield that is one
         # nucleus wide, so it also removes clumps of touching nuclei; fluorescence spaces
         # wider, so clumps up to CLUMP_FACTOR nuclei wide are kept and split.
@@ -837,7 +840,8 @@ def build_parser():
                             "--max-nucleus-size-um, with nuclei touching them (the default)")
     large.add_argument("--keep-large-areas", dest="large_areas", action="store_const",
                        const="keep",
-                       help="brightfield only: keep them; such an area fails the run")
+                       help="brightfield only: keep them; such an area fails the run, or with "
+                            "--seeds blob is written in part, the rest dropped")
     parser.add_argument("--min-area-um2", type=float, default=5.0,
                         help="drop nuclei smaller than this (default %(default)s um^2)")
     parser.add_argument("--slide-id", default="",
