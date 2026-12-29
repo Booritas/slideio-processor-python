@@ -499,6 +499,7 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   unclassified.
 - **Integrated intensity.** The measurement kind `IntensityIntegrated`, which a segmenter or
   `measure.intensity` records only when `measurements` names it, is the sum of the samples
-  over the object's level-0 pixel area: `plane.<i>.integrated` (beside `plane.<i>.mean` when
-  `PlaneMean` is named too) and, from `segment.expand_cells`,
-  `<compartment>.plane.<i>.integrated`.
+  over the object's level-0 pixel area. Its names are:
+  - `intensity.<c>.integrated`, for each measured channel `c`;
+  - `plane.<i>.integrated`, for each input plane `i`, only when `PlaneMean` is named as well;
+  - `<compartment>.plane.<i>.integrated`, from `segment.expand_cells`.
