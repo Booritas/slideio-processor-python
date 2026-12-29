@@ -1,7 +1,7 @@
 """Nucleus segmentation on an H&E or fluorescence whole-slide image with slideio-processor.
 
-Runs two stages in one workspace (three with --refine), all from the library's built-in
-operations:
+Runs two stages in one workspace (two more with --seeds blob, one more with --refine), all
+from the library's built-in operations:
 
   tissue   segment.tissue_detect at a coarse level, as in tissue_detection.py
   nuclei   at full resolution, restricted to the tissue:
@@ -37,6 +37,14 @@ operations:
              refinement: <raw> raw -> <refined> nuclei: <r> removed, <a> added by splits,
              <k> kept whole, <o> oversize
            where added = refined - (raw - removed).
+  --seeds blob takes the seeds from the stain's intensity instead of the mask's shape, in
+  three stages that share the smoothed stain above: nuclei_mask (the threshold and the
+  clean-up, as objects), nuclei_seeds (pixel.blob_response, then segment.local_maxima above
+  --seed-floor: one pixel per seed) and nuclei (the stain inside the mask, pixel.math, flooded
+  from the seeds by segment.watershed). Two touching nuclei are then cut along the intensity
+  valley between them, also where their joint outline shows no dip. Where there is no such
+  valley it gains nothing over the default, --seeds distance. Stained pixels no seed reaches
+  are left out, and the script prints how many.
 
 and writes:
 
@@ -47,7 +55,7 @@ and writes:
   <out>/nuclei_raw.geojson
                          (with --refine) the raw nuclei, before refinement
   <out>/nuclei_pipeline.json
-                         both stages and the exports as a pipeline file, to run on other
+                         the stages of this run and the exports as a pipeline file, to run on other
                          slides with `slideio-processor run --pipeline ... --slide ...`
                          (the pixel size is not in the file: if this script printed
                          `pixel size: <v> um (override)`, add `--pixel-size-um <v>`; the
@@ -166,6 +174,9 @@ NUCLEI = "nuclei"
 # With --refine: the watershed's nuclei, before refinement (a primitive layer, so that every
 # refined nucleus records the raw object it came from).
 RAW = "nuclei_raw"
+# With --seeds blob: the stained areas and the one-pixel seeds the nuclei stage reads.
+MASK = "nuclei_mask"
+SEEDS = "nuclei_seeds"
 # --refine's defaults, from the library's refinement spike (an H&E lymphoid aggregate).
 DEFAULT_CLUMP_AREA_FACTOR = 1.8
 DEFAULT_NECK_RATIO = 0.85
@@ -275,6 +286,7 @@ def nuclei_parameters(pixel_um, args, mode="brightfield"):
     marker_floor = 0.3 * radius
     return {
         "radius": radius,
+        "largest": largest,
         "hole_size": math.ceil(2 * radius),
         # segment.watershed's rule for a distance transform: an Ellipse of radius
         # k >= max(minimumMarkerValue, minimumMarkerDistancePx + 1) leaves only objects that
@@ -425,10 +437,27 @@ def removes_large_areas(args, mode):
     return mode == "fluorescence" or args.large_areas != "keep"
 
 
-def chain_halo_px(pixel_um, args, mode, threshold):
-    """The level pixels the library adds on each side of a tile for the nuclei chain: the
-    sum of its operations' halos, each as the library defines it. Keep in step with
-    nuclei_stage; the library reports its own figure when a tile does not fit."""
+def seed_parameters(pixel_um, args, mode):
+    """The seeds chain's pixel parameters (--seeds blob) and its halo. A disc of radius R
+    answers most at the scale R / sqrt(2), 0.35 of its diameter; the scales run from a nucleus
+    of 0.6 times the typical diameter to the largest one."""
+    p = nuclei_parameters(pixel_um, args, mode)
+    sigma_min = 0.42 * p["radius"]
+    sigma_max = 0.35 * p["largest"]
+    return {
+        "sigma_min": sigma_min,
+        "sigma_max": sigma_max,
+        "scales": 1 if round(sigma_min, 1) == round(sigma_max, 1) else 3,
+        "minimum_distance": p["marker_distance"],
+        "minimum_value": args.seed_floor or 0.0,
+        # gaussian_blur, blob_response (its widest kernel) and local_maxima (minimumDistancePx).
+        "halo": math.ceil(3 * BLUR_SIGMA) + math.ceil(3 * sigma_max) + p["marker_distance"],
+    }
+
+
+def mask_halo_px(pixel_um, args, mode, threshold):
+    """The halo of the chain up to the cleaned-up mask, which is stage MASK's: the operation
+    that ends it, segment.connected_components, has none."""
     p = nuclei_parameters(pixel_um, args, mode)
     operation, parameters = threshold
     halo = math.ceil(3 * BLUR_SIGMA)                      # gaussian_blur: kernel 2 * ceil(3 sigma) + 1
@@ -438,9 +467,35 @@ def chain_halo_px(pixel_um, args, mode, threshold):
     halo += 2 * p["opening_radius"]                       # morph_open: erosion then dilation
     if removes_large_areas(args, mode):
         halo += p["spacing"]                              # remove_large_objects: maximumObjectSizePx
+    return halo
+
+
+def chain_halo_px(pixel_um, args, mode, threshold):
+    """The level pixels the library adds on each side of a tile for the nuclei chain: the
+    sum of its operations' halos, each as the library defines it. Keep in step with
+    nuclei_stage; the library reports its own figure when a tile does not fit."""
+    p = nuclei_parameters(pixel_um, args, mode)
+    halo = mask_halo_px(pixel_um, args, mode, threshold)
     halo += p["distance_cap"]                             # distance_transform: maximumDistancePx
     halo += 2 * p["spacing"] + 1                          # watershed: 2 * maximumMarkerSpacingPx + 1
     return halo
+
+
+def blob_nuclei_halo_px(pixel_um, args, mode):
+    """The halo of the nuclei stage with --seeds blob: gaussian_blur and watershed, whose halo
+    is 4 * maximumMarkerSpacingPx + 1 with unreachedForeground Drop; pixel.math has none."""
+    return math.ceil(3 * BLUR_SIGMA) + 4 * nuclei_parameters(pixel_um, args, mode)["spacing"] + 1
+
+
+def stage_halos(pixel_um, args, mode, threshold):
+    """The halo of each full-resolution stage --seeds asks for, by stage name, in the order
+    they run; the refinement stage's is refine_halo_px."""
+    nuclei = RAW if args.refine else NUCLEI
+    if args.seeds == "blob":
+        return {MASK: mask_halo_px(pixel_um, args, mode, threshold),
+                SEEDS: seed_parameters(pixel_um, args, mode)["halo"],
+                nuclei: blob_nuclei_halo_px(pixel_um, args, mode)}
+    return {nuclei: chain_halo_px(pixel_um, args, mode, threshold)}
 
 
 # The library grows each tile by the chain's halo and checks one grown tile's buffers and
@@ -494,23 +549,24 @@ def refine_halo_px(pixel_um, args):
     return q["object_size"] + q["distance"] + 4 * q["spacing"] + 1
 
 
-def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None, *, layer=NUCLEI,
-                 measurements="Area,Perimeter"):
-    """threshold is the (operation, parameters) of resolve_threshold. With --refine the
-    stage writes RAW instead, and records Shape too."""
+def chain_head(roi, mode, channel):
+    """The start of every full-resolution chain: the smoothed nuclear stain on plane 0."""
+    if mode == "fluorescence":
+        return (PipelineSpec(channels=[channel], analysis_level=0, roi=roi)
+                .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
+    return (PipelineSpec(analysis_level=0, roi=roi)
+            # Two planes, hematoxylin then eosin; the chain carries both, and watershed
+            # floods plane 0, the hematoxylin.
+            .add("pixel.stain_deconvolution")
+            .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
+
+
+def mask_chain(roi, pixel_um, args, mode, channel, threshold):
+    """chain_head, the threshold and the clean-up: the mask of the stained areas."""
     p = nuclei_parameters(pixel_um, args, mode)
     side = 2 * p["opening_radius"] + 1
     operation, parameters = threshold
-    if mode == "fluorescence":
-        spec = (PipelineSpec(channels=[channel], analysis_level=0, roi=roi)
-                .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
-    else:
-        spec = (PipelineSpec(analysis_level=0, roi=roi)
-                # Two planes, hematoxylin then eosin; the chain carries both, and watershed
-                # floods plane 0, the hematoxylin.
-                .add("pixel.stain_deconvolution")
-                .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
-    spec = (spec
+    spec = (chain_head(roi, mode, channel)
             .add(operation, **parameters)
             .add("pixel.fill_holes", maximumHoleSizePx=p["hole_size"])
             .add("pixel.morph_open", shape="Ellipse", elementWidth=side, elementHeight=side,
@@ -522,13 +578,54 @@ def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None, *, lay
         # nucleus wide, so it also removes clumps of touching nuclei; fluorescence spaces
         # wider, so clumps up to CLUMP_FACTOR nuclei wide are kept and split.
         spec = spec.add("pixel.remove_large_objects", maximumObjectSizePx=p["spacing"])
-    spec = (spec
-            .add("pixel.distance_transform", maximumDistancePx=p["distance_cap"])
-            .add("segment.watershed", minimumMarkerDistancePx=p["marker_distance"],
-                 maximumMarkerSpacingPx=p["spacing"], minimumMarkerValue=p["marker_floor"],
-                 minimumAreaPx=p["minimum_area"], measurements=measurements))
+    return spec
+
+
+def mask_stage(roi, pixel_um, args, mode, channel, threshold):
+    """Stage MASK (--seeds blob): the stained areas as objects, touching nuclei together."""
+    spec = (mask_chain(roi, pixel_um, args, mode, channel, threshold)
+            .add("segment.connected_components", measurements="Area"))
+    return StageDefinition(MASK, spec, writes_layers=(MASK,), restrict_to_layer=TISSUE)
+
+
+def seeds_stage(roi, pixel_um, args, mode, channel):
+    """Stage SEEDS (--seeds blob): a one-pixel object at each maximum of the blob response
+    above --seed-floor. The nuclear stain is bright at the nuclei in both modes: hematoxylin
+    as optical density, a fluorescence channel as it is."""
+    q = seed_parameters(pixel_um, args, mode)
+    spec = (chain_head(roi, mode, channel)
+            .add("pixel.blob_response", sigmaMinPx=q["sigma_min"], sigmaMaxPx=q["sigma_max"],
+                 scales=q["scales"], polarity="Bright")
+            .add("segment.local_maxima", minimumDistancePx=q["minimum_distance"],
+                 minimumValue=q["minimum_value"]))
+    return StageDefinition(SEEDS, spec, writes_layers=(SEEDS,), restrict_to_layer=TISSUE)
+
+
+def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None, *, layer=NUCLEI,
+                 measurements="Area,Perimeter", seeds="distance"):
+    """threshold is the (operation, parameters) of resolve_threshold. With --refine the
+    stage writes RAW instead, and records Shape too. With seeds "blob" it reads the layers
+    MASK and SEEDS, and the threshold, which made the mask, is not used here."""
+    p = nuclei_parameters(pixel_um, args, mode)
+    rasters = {}
+    if seeds == "blob":
+        rasters = {"mask": (MASK, LayerRasterContent.MEMBERSHIP),
+                   "seeds": (SEEDS, LayerRasterContent.OBJECT_ANCHOR)}
+        spec = (chain_head(roi, mode, channel)
+                # The stain inside the mask, 0 outside it, which watershed takes as background.
+                .add("pixel.math", operation="Multiply", operand="Auxiliary",
+                     auxiliaryName="mask", outputType="Float32"))
+        flood = {"markers": "AuxiliaryRaster", "auxiliaryName": "seeds", "unreachedForeground": "Drop"}
+    else:
+        spec = (mask_chain(roi, pixel_um, args, mode, channel, threshold)
+                .add("pixel.distance_transform", maximumDistancePx=p["distance_cap"]))
+        flood = {"minimumMarkerValue": p["marker_floor"]}
+    spec = spec.add("segment.watershed", minimumMarkerDistancePx=p["marker_distance"],
+                    maximumMarkerSpacingPx=p["spacing"], minimumAreaPx=p["minimum_area"],
+                    measurements=measurements, **flood)
     # Restricted to the tissue regions: tiles outside them are never read.
-    return StageDefinition(layer, spec, writes_layers=(layer,), restrict_to_layer=TISSUE)
+    return StageDefinition(layer, spec, writes_layers=(layer,), restrict_to_layer=TISSUE,
+                           reads_layers_as_raster=rasters)
 
 
 def refine_stage(roi, pixel_um, args, median_area_px):
@@ -558,14 +655,15 @@ def refine_stage(roi, pixel_um, args, median_area_px):
                                 "clumps": (ObjectQuery(layer=RAW, at_least={"area": q["clump_area"]}), anchor)})
 
 
-def without_raw_stage(pipeline):
-    """The pipeline file without the stage and layer RAW, which a --refine run leaves in the
-    workspace (it has no way to drop a stage): a run without --refine reads neither."""
+def without_stages(pipeline, keep):
+    """The pipeline file with only the stages and layers named in keep: a workspace has no way
+    to drop a stage, so it still holds RAW after a --refine run, and MASK and SEEDS after a
+    --seeds blob run, which a run without the option does not read."""
     import json
 
     data = json.loads(pipeline.to_json())
-    data["stages"] = [s for s in data["stages"] if s["stage"] != RAW]
-    data["layers"] = [layer for layer in data["layers"] if layer["name"] != RAW]
+    data["stages"] = [s for s in data["stages"] if s["stage"] in keep]
+    data["layers"] = [layer for layer in data["layers"] if layer["name"] in keep]
     return PipelineFile.from_json(json.dumps(data))
 
 
@@ -639,11 +737,27 @@ def _neck_ratio(text):
     return value
 
 
+def _seed_floor(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be a finite number, got {text}")
+    return value
+
+
 class _Parser(argparse.ArgumentParser):
-    """Refuses the refinement options without --refine, then fills their defaults."""
+    """Refuses --seed-floor without --seeds blob or below 0, and the refinement options
+    without --refine, then fills the refinement defaults."""
 
     def parse_args(self, args=None, namespace=None):
         parsed = super().parse_args(args, namespace)
+        if parsed.seed_floor is not None:
+            if parsed.seeds != "blob":
+                self.error("--seed-floor needs --seeds blob")
+            if parsed.seed_floor < 0:
+                self.error(f"--seed-floor must not be negative, got {parsed.seed_floor:g}")
         if not parsed.refine:
             for option, value in (("--clump-area-factor", parsed.clump_area_factor),
                                   ("--neck-ratio", parsed.neck_ratio)):
@@ -726,6 +840,15 @@ def build_parser():
                         help="drop nuclei smaller than this (default %(default)s um^2)")
     parser.add_argument("--slide-id", default="",
                         help="id written in the exports (default none); not patient-identifying")
+    parser.add_argument("--seeds", choices=("distance", "blob"), default="distance",
+                        help="where the watershed's seeds come from: distance (the peaks of the "
+                             "distance to the mask's edge) or blob (the peaks of the stain's blob "
+                             "response, which cuts touching nuclei along the intensity valley "
+                             "between them) (default %(default)s)")
+    parser.add_argument("--seed-floor", type=_seed_floor,
+                        help="with --seeds blob: the blob response a seed must exceed, in optical "
+                             "density (brightfield) or pixel units (fluorescence); raise it to drop "
+                             "seeds on weak texture (default 0)")
     parser.add_argument("--refine", action="store_true",
                         help="brightfield only: refine the watershed's nuclei with "
                              "segment.refine_objects, splitting clumps of touching nuclei")
@@ -754,7 +877,8 @@ def run_if_needed(ws, name):
     truncated = f", {result.truncated_objects} cut at the halo" if result.truncated_objects else ""
     annotated = (f", {result.objects_annotated} objects annotated"
                  if result.objects_annotated else "")
-    print(f"stage {result.name}: {result.objects_written} objects written{truncated}{annotated}",
+    dropped = f", {result.dropped_pixels} pixels dropped" if result.dropped_pixels else ""
+    print(f"stage {result.name}: {result.objects_written} objects written{truncated}{annotated}{dropped}",
           flush=True)
     return result
 
@@ -834,17 +958,24 @@ def main(argv=None):
     tissue_minimum = tissue_minimum_px(pixel_um, scene.rect[2], scene.rect[3])
     raw_layer = RAW if args.refine else NUCLEI
     measurements = "Area,Perimeter,Shape" if args.refine else "Area,Perimeter"
-    definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum),
-                   nuclei_stage(roi, pixel_um, args, mode, channel, threshold, layer=raw_layer,
-                                measurements=measurements)]
-    halo = chain_halo_px(pixel_um, args, mode, threshold)
-    tile = tile_size_px(halo)
+    definitions = [tissue_stage(coarse_level(scene, 32.0), mode, tissue_minimum)]
+    if args.seeds == "blob":
+        definitions += [mask_stage(roi, pixel_um, args, mode, channel, threshold),
+                        seeds_stage(roi, pixel_um, args, mode, channel)]
+    definitions.append(nuclei_stage(roi, pixel_um, args, mode, channel, threshold, layer=raw_layer,
+                                    measurements=measurements, seeds=args.seeds))
+    halos = stage_halos(pixel_um, args, mode, threshold)
+    # The workspace has one tile size: the one the widest halo allows.
+    tile = tile_size_px(max(halos.values()))
+    if args.seeds == "blob":
+        halo_text = "halos: " + ", ".join(f"{name} {halo}" for name, halo in halos.items()) + " px"
+    else:
+        halo_text = f"chain halo {halos[raw_layer]} px"
     if args.refine:
         refine_halo = refine_halo_px(pixel_um, args)
         tile = min(tile, tile_size_px(refine_halo, REFINE_CONTEXT_PX))
-        print(f"tile: {tile} px (chain halo {halo} px, refinement halo {refine_halo} px)", flush=True)
-    else:
-        print(f"tile: {tile} px (chain halo {halo} px)", flush=True)
+        halo_text += f", refinement halo {refine_halo} px"
+    print(f"tile: {tile} px ({halo_text})", flush=True)
     configuration = Configuration(tile_size=(tile, tile), tile_size_from_slide=False)
 
     ws = open_or_create_workspace(args, scene, configuration, override)
@@ -903,9 +1034,9 @@ def main(argv=None):
         if args.refine:
             exports.append(ExportSpec.geojson("nuclei_raw.geojson", RAW))
         ws.export(exports, args.out, slide_id=args.slide_id)
-        pipeline = PipelineFile.from_workspace(ws)
-        if not args.refine:
-            pipeline = without_raw_stage(pipeline)
+        # The workspace may hold stages of an earlier run with other options.
+        keep = {definition.name for definition in definitions} | {NUCLEI}
+        pipeline = without_stages(PipelineFile.from_workspace(ws), keep)
         for spec in exports:
             pipeline = pipeline.add_export(spec)
         with open(os.path.join(args.out, "nuclei_pipeline.json"), "w", encoding="utf-8") as f:

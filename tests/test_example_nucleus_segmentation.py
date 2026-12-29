@@ -576,3 +576,157 @@ def test_refine_piece_area_not_below_the_minimum_area(parse, example, min_area):
     args = parse("--refine", "--min-area-um2", min_area)
     q = example.refine_parameters(0.25, args, 263.0)
     assert q["minimum_piece_area"] >= q["minimum_area"]
+
+
+# --- --seeds blob (design 2026-12-30-blob-seeds-example) ---
+
+_FIXED = ("pixel.threshold_fixed", {"value": 0.3, "direction": "Above"})
+_HEAD = ["pixel.stain_deconvolution", "pixel.gaussian_blur"]
+
+
+def _names(definition):
+    return [name for name, _ in definition.pipeline.operations]
+
+
+def test_seeds_defaults(parse):
+    args = parse()
+    assert args.seeds == "distance" and args.seed_floor is None
+
+
+def test_seed_floor_needs_blob(example, blob_slide, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        example.main([str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+                      "--seed-floor", "0.1"])
+    assert exc.value.code == 2
+    assert "--seed-floor needs --seeds blob" in capsys.readouterr().err
+    assert not (tmp_path / "ws").exists()
+
+
+def test_seed_floor_not_negative(parse, capsys):
+    with pytest.raises(SystemExit) as exc:
+        parse("--seeds", "blob", "--seed-floor", "-1")
+    assert exc.value.code == 2
+    assert "--seed-floor must not be negative" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "x"])
+def test_seed_floor_is_a_finite_number(parse, capsys, value):
+    with pytest.raises(SystemExit) as exc:
+        parse("--seeds", "blob", "--seed-floor", value)
+    assert exc.value.code == 2
+    assert "--seed-floor" in capsys.readouterr().err
+
+
+def test_seed_parameters_at_quarter_micron(example, parse):
+    # d = 3 um and D = 15 um at 0.25 um: r = 6 and L = 60 level pixels.
+    args = parse("--seeds", "blob", "--seed-floor", "0.2")
+    s = example.seed_parameters(0.25, args, "brightfield")
+    assert s["sigma_min"] == pytest.approx(2.52) and s["sigma_max"] == pytest.approx(21.0)
+    assert s["scales"] == 3 and s["minimum_distance"] == 3 and s["minimum_value"] == 0.2
+    assert s["halo"] == 3 + 63 + 3
+    assert example.seed_parameters(0.25, parse("--seeds", "blob"), "brightfield")["minimum_value"] == 0.0
+
+
+def test_seed_parameters_at_the_smallest_sizes(example, parse):
+    # r is at least 2 and L at least 2 r, so the sigmas never come closer than 0.84 and 1.4:
+    # no pair of sizes reaches the one-scale case.
+    args = parse("--seeds", "blob", "--nucleus-diameter-um", "1", "--max-nucleus-size-um", "1")
+    s = example.seed_parameters(1.0, args, "brightfield")
+    assert s["sigma_min"] == pytest.approx(0.84) and s["sigma_max"] == pytest.approx(1.4)
+    assert s["scales"] == 3 and s["minimum_distance"] == 1
+
+
+def test_blob_definitions_brightfield(example, parse):
+    args = parse("--seeds", "blob")
+    mask = example.mask_stage(None, 0.25, args, "brightfield", None, _FIXED)
+    seeds = example.seeds_stage(None, 0.25, args, "brightfield", None)
+    nuclei = example.nuclei_stage(None, 0.25, args, "brightfield", None, _FIXED, seeds="blob")
+    assert _names(mask) == _HEAD + ["pixel.threshold_fixed", "pixel.fill_holes", "pixel.morph_open",
+                                    "pixel.remove_large_objects", "segment.connected_components"]
+    assert _names(seeds) == _HEAD + ["pixel.blob_response", "segment.local_maxima"]
+    ops = dict(seeds.pipeline.operations)
+    assert ops["pixel.blob_response"] == {"sigmaMinPx": pytest.approx(2.52), "sigmaMaxPx": pytest.approx(21.0),
+                                          "scales": 3, "polarity": "Bright"}
+    assert ops["segment.local_maxima"] == {"minimumDistancePx": 3, "minimumValue": 0.0}
+    assert _names(nuclei) == _HEAD + ["pixel.math", "segment.watershed"]
+    ops = dict(nuclei.pipeline.operations)
+    assert ops["pixel.math"] == {"operation": "Multiply", "operand": "Auxiliary",
+                                 "auxiliaryName": "mask", "outputType": "Float32"}
+    assert ops["segment.watershed"] == {
+        "markers": "AuxiliaryRaster", "auxiliaryName": "seeds", "unreachedForeground": "Drop",
+        "minimumMarkerDistancePx": 3, "maximumMarkerSpacingPx": 60, "minimumAreaPx": 80,
+        "measurements": "Area,Perimeter"}
+    content = example.LayerRasterContent
+    assert nuclei.reads_layers_as_raster == {"mask": (example.MASK, content.MEMBERSHIP),
+                                             "seeds": (example.SEEDS, content.OBJECT_ANCHOR)}
+    assert mask.writes_layers == (example.MASK,) and seeds.writes_layers == (example.SEEDS,)
+    assert mask.restrict_to_layer == seeds.restrict_to_layer == nuclei.restrict_to_layer == example.TISSUE
+
+
+def test_blob_definitions_fluorescence(example, parse):
+    args = parse("--mode", "fluorescence", "--seeds", "blob")
+    threshold = example.resolve_threshold(args, "fluorescence", "uint16", 0.5)
+    mask = example.mask_stage(None, 0.5, args, "fluorescence", 2, threshold)
+    seeds = example.seeds_stage(None, 0.5, args, "fluorescence", 2)
+    nuclei = example.nuclei_stage(None, 0.5, args, "fluorescence", 2, threshold, seeds="blob")
+    assert _names(mask) == ["pixel.gaussian_blur", "pixel.threshold_adaptive", "pixel.fill_holes",
+                            "pixel.morph_open", "pixel.remove_large_objects", "segment.connected_components"]
+    assert _names(seeds) == ["pixel.gaussian_blur", "pixel.blob_response", "segment.local_maxima"]
+    assert dict(seeds.pipeline.operations)["pixel.blob_response"]["polarity"] == "Bright"
+    assert _names(nuclei) == ["pixel.gaussian_blur", "pixel.math", "segment.watershed"]
+    for definition in (mask, seeds, nuclei):
+        assert json.loads(definition.pipeline.to_json())["channels"] == [2]
+
+
+@pytest.mark.parametrize("mode, channel, head, spacing", [
+    ("brightfield", None, [("pixel.stain_deconvolution", {})], 60),
+    ("fluorescence", 2, [], 180)])
+def test_distance_mode_definitions_unchanged(example, parse, mode, channel, head, spacing):
+    nuclei = example.nuclei_stage(None, 0.25, parse(), mode, channel, _FIXED)
+    assert nuclei.pipeline.operations == head + [
+        ("pixel.gaussian_blur", {"sigma": 1.0}),
+        _FIXED,
+        ("pixel.fill_holes", {"maximumHoleSizePx": 12}),
+        ("pixel.morph_open", {"shape": "Ellipse", "elementWidth": 9, "elementHeight": 9, "iterations": 1}),
+        ("pixel.remove_large_objects", {"maximumObjectSizePx": spacing}),
+        ("pixel.distance_transform", {"maximumDistancePx": 31}),
+        ("segment.watershed", {"minimumMarkerDistancePx": 3, "maximumMarkerSpacingPx": spacing,
+                               "minimumMarkerValue": pytest.approx(1.8), "minimumAreaPx": 80,
+                               "measurements": "Area,Perimeter"})]
+    assert not nuclei.reads_layers_as_raster
+    assert nuclei.writes_layers == (example.NUCLEI,) and nuclei.restrict_to_layer == example.TISSUE
+
+
+def test_tile_follows_the_widest_halo(example, parse):
+    args = parse("--seeds", "blob")
+    halos = example.stage_halos(0.25, args, "brightfield", _FIXED)
+    # nuclei: blur 3, watershed 4 x 60 + 1 (with unreachedForeground Drop).
+    assert halos == {example.MASK: 83, example.SEEDS: 69, example.NUCLEI: 244}
+    assert example.tile_size_px(max(halos.values())) == example.tile_size_px(halos[example.NUCLEI])
+    distance = parse()
+    assert example.stage_halos(0.25, distance, "brightfield", _FIXED) == {
+        example.NUCLEI: example.chain_halo_px(0.25, distance, "brightfield", _FIXED)}
+    refined = example.stage_halos(0.25, parse("--seeds", "blob", "--refine"), "brightfield", _FIXED)
+    assert list(refined) == [example.MASK, example.SEEDS, example.RAW]
+
+
+def test_blob_halos_match_the_library(example, large_stained_slide, tmp_path, capsys):
+    """After a blob run, each stage is run again under a memory ceiling no tile fits, and the
+    library's refusal names the side of a tile grown by the stage's halo."""
+    from slideio_processor import Configuration, Workspace
+    from slideio_processor.errors import StageError
+
+    argv = [str(large_stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+            "--pixel-size-um", "0.25", "--seeds", "blob", "--hematoxylin-threshold", "0.3"]
+    example.main(argv)
+    assert "tile: 1024 px (halos: nuclei_mask 83, nuclei_seeds 69, nuclei 244 px)" in capsys.readouterr().out
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 16
+
+    halos = example.stage_halos(0.25, example.build_parser().parse_args(argv), "brightfield", _FIXED)
+    configuration = Configuration(tile_size=(256, 256), tile_size_from_slide=False,
+                                  memory_ceiling_bytes=1 << 20)
+    with Workspace.open(tmp_path / "ws", configuration=configuration) as ws:
+        for name in (example.NUCLEI, example.SEEDS, example.MASK):   # a refused stage blocks those after it
+            side = 256 + 2 * halos[name]
+            with pytest.raises(StageError, match=rf"\({side} x {side} with the chain's halo\)"):
+                ws.run_stage(name)
