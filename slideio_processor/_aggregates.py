@@ -124,6 +124,10 @@ def summarise(handle, query, measurement, statistics, percentiles, bins, group_b
         if kind != _REGIONS_OF:
             raise InvalidArgumentError(
                 f"Workspace: regions is given only with group_by=('regions_of', layer), got group_by={group_by!r}")
+        if regions.include_in_flight:
+            raise InvalidArgumentError(
+                "Workspace: regions cannot set include_in_flight: the selection's visibility applies to the "
+                "regions too")
         regions = regions._native()
     if not isinstance(include_ungrouped, bool):
         raise TypeError(f"Workspace: include_ungrouped must be a bool, got {include_ungrouped!r}")

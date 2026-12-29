@@ -49,6 +49,12 @@ sp::LayerId layerNamed(sp::Workspace& workspace, const std::string& name) {
     return id;
 }
 
+sp::LayerId semanticLayerNamed(sp::Workspace& workspace, const std::string& name) {
+    const sp::LayerId id = layerNamed(workspace, name);
+    if (workspace.layers().kind(id) != sp::LayerKind::Semantic) refuse("layer '" + name + "' is not a semantic layer");
+    return id;
+}
+
 std::string summarise(const WorkspaceHolder& workspace, const py::tuple& query,
                       const std::optional<std::string>& measurement, const std::vector<int32_t>& statistics,
                       const std::vector<double>& percentiles, const std::vector<double>& edges, int32_t groupKind,
@@ -80,7 +86,7 @@ std::string summarise(const WorkspaceHolder& workspace, const py::tuple& query,
         break;
     case sp::GroupBy::RegionsOf:
         if (!groupLayer) refuse("grouping by regions needs their layer");
-        aggregate.groupByRegionsOf(layerNamed(*workspace, *groupLayer),
+        aggregate.groupByRegionsOf(semanticLayerNamed(*workspace, *groupLayer),
                                    regionArgs ? buildQuery(*workspace, *regionArgs) : sp::ObjectQuery());
         break;
     default:

@@ -235,3 +235,15 @@ def test_a_closed_workspace_refuses(classified_workspace):
         classified_workspace.summarise(layer="nuclei")
     with pytest.raises(IoError):
         classified_workspace.score_summary(layer="nuclei", classes="classify", bins=4)
+
+
+def test_regions_of_primitive_layer_names_it(nuclei_workspace):
+    nuclei_workspace.declare_primitive_layer("prim")
+    with pytest.raises(InvalidArgumentError, match="^Workspace: layer 'prim' is not a semantic layer$"):
+        nuclei_workspace.summarise(layer="nuclei", group_by=("regions_of", "prim"))
+
+
+def test_regions_in_flight_refused(regions_workspace):
+    with pytest.raises(InvalidArgumentError, match="^Workspace: regions cannot set include_in_flight"):
+        regions_workspace.summarise(layer="nuclei", group_by=("regions_of", "regions"),
+                                    regions=ObjectQuery(include_in_flight=True))

@@ -62,6 +62,15 @@ def _level(level):
     return int(level)
 
 
+def _describe(value):
+    """repr(value) for a refusal, or its type when repr itself raises (an int of thousands
+    of digits)."""
+    try:
+        return repr(value)
+    except ValueError:
+        return f"a {type(value).__name__} too long to show"
+
+
 def _parameter(key, value):
     """value as a JSON value PipelineSpec::fromJson accepts as a parameter."""
     if isinstance(value, (bool, str)):
@@ -71,29 +80,36 @@ def _parameter(key, value):
     if isinstance(value, numbers.Integral):
         if not _INT64_MIN <= int(value) <= _INT64_MAX:
             raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds an int out of the 64-bit range, "
-                                       f"got {value!r}")
+                                       f"got {_describe(value)}")
         return int(value)
     if isinstance(value, numbers.Real):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a number out of the float range, "
+                                       f"got {_describe(value)}") from None
         if not math.isfinite(number):
-            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number, got {value!r}")
+            raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number, "
+                                       f"got {_describe(value)}")
         return number
     if isinstance(value, (list, tuple)):
         result = []
         for item in value:
             if isinstance(item, bool) or not isinstance(item, numbers.Real):
-                raise TypeError(f"PipelineSpec: parameter {key!r} holds a list with a non-number {item!r}")
+                raise TypeError(f"PipelineSpec: parameter {key!r} holds a list with a non-number "
+                                f"{_describe(item)}")
             try:
                 number = float(item)
             except OverflowError:
                 raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a number out of the float range, "
-                                           f"got {item!r}") from None
+                                           f"got {_describe(item)}") from None
             if not math.isfinite(number):
-                raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number, got {item!r}")
+                raise InvalidArgumentError(f"PipelineSpec: parameter {key!r} holds a non-finite number, "
+                                           f"got {_describe(item)}")
             result.append(number)
         return result
     raise TypeError(f"PipelineSpec: parameter {key!r} must be a bool, int, float, str or a list of numbers, "
-                    f"got {value!r}")
+                    f"got {_describe(value)}")
 
 
 def _action_text(value, what):
@@ -482,7 +498,7 @@ def _rule_parameter(key, value):
         return tuple(_rule_text(item, f"parameter {key!r}") for item in value)
     if not isinstance(value, (str, numbers.Real, list, tuple)):
         raise TypeError(f"ObjectRule: parameter {key!r} must be a bool, int, float, str, a list of numbers "
-                        f"or a list of strings, got {value!r}")
+                        f"or a list of strings, got {_describe(value)}")
     try:
         converted = _parameter(key, value)
     except (TypeError, InvalidArgumentError) as error:
@@ -516,6 +532,9 @@ class ObjectRule:
                 raise InvalidArgumentError("ObjectRule: a parameter name is empty")
             converted[key] = _rule_parameter(key, value)
         put(self, "parameters", types.MappingProxyType(converted))
+
+    def __hash__(self):
+        return hash((self.name, tuple(sorted(self.parameters.items()))))
 
     @staticmethod
     def threshold_classes(measurement, cutoffs, classes, missing="skip", source="") -> "ObjectRule":

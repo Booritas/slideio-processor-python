@@ -580,10 +580,10 @@ class Workspace:
         label), ("labels_of", stage), "parent" or ("regions_of", layer); regions, an
         ObjectQuery given only with "regions_of", narrows which objects of the layer are
         regions; an object contributes its whole area to its region, so "area_fraction" can
-        exceed 1. A measurement name no object carries gives "measured" 0, a "sum" of 0 and no
-        other statistics of its values, not an error. include_ungrouped: whether objects in no
-        group form a group, whose key is None. asserted_by: a stage name; the measurement as
-        that stage asserted it.
+        exceed 1. A measurement name no object carries gives "measured" 0, a "sum" of 0, a
+        histogram of zero counts when bins is given, and no other statistics of its values, not
+        an error. include_ungrouped: whether objects in no group form a group, whose key is
+        None. asserted_by: a stage name; the measurement as that stage asserted it.
 
         Returns the library's JSON parsed; "assertedBy" carries the stage name and a group
         key's object the layer name. Density and areas use the workspace's pixel size."""

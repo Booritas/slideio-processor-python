@@ -1,6 +1,8 @@
 """Object stages: a StageDefinition that selects objects and runs an ObjectRule over them.
 
 nuclei_workspace holds nine discs of radius 40 centred on (100 + 200i, 100 + 200j)."""
+from fractions import Fraction
+
 import pytest
 
 from slideio_processor import (
@@ -183,3 +185,20 @@ def test_rule_number_refusals_name_the_value(build, key, bad):
     with pytest.raises(InvalidArgumentError, match=f"^ObjectRule: parameter '{key}' ") as info:
         build()
     assert repr(bad) in str(info.value)
+
+
+def test_huge_int_refusal_names_the_key():
+    big = 10**5000  # repr() of it raises ValueError
+    for bad in (big, [big]):
+        with pytest.raises(InvalidArgumentError, match="^ObjectRule: parameter 'a' ") as info:
+            ObjectRule("o", {"a": bad})
+        assert "int" in str(info.value) and "ValueError" not in str(info.value)
+    with pytest.raises(InvalidArgumentError, match="^ObjectRule: parameter 'a' "):
+        ObjectRule("o", {"a": Fraction(10**400)})
+
+
+def test_object_rule_is_hashable():
+    a = ObjectRule.score("cells", "classify", 4, "k")
+    b = ObjectRule.score("cells", "classify", 4, "k")
+    assert a == b and hash(a) == hash(b) and len({a, b}) == 1
+    assert hash(a) != hash(ObjectRule.score("cells", "classify", 2, "k"))
