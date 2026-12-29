@@ -439,3 +439,66 @@ print(result.objects_annotated, result.objects_skipped)
   inside the query's polygon, so each object is counted in one of two adjacent regions.
 - **Pipeline files.** `SlideRun` declares every stage before it runs any, so on a new
   workspace a selection cannot filter on a label that an earlier stage of the file adds.
+
+### Summaries and scores
+
+`summarise` computes statistics of the objects a query selects inside the library, in groups,
+and returns them as a dict. `score_summary` turns the classes a stage asserted into
+positivity, H-score and Allred figures over any selection.
+
+```python
+classify = ObjectRule.threshold_classes("area", [2000, 4000, 6000],
+                                        ["negative", "weak", "moderate", "strong"])
+ws.declare_stage(StageDefinition(
+    "classify", selects_objects=ObjectQuery(layer="nuclei"), object_rule=classify))
+ws.run_stage("classify")
+
+summary = ws.summarise(layer="nuclei", measurement="area", statistics=("count", "mean"),
+                       percentiles=(50,), group_by=("labels_of", "classify"))
+for group in summary["groups"]:
+    print(group["key"], group["count"], group.get("mean"))
+
+scores = ws.score_summary(layer="nuclei", classes="classify", bins=4)
+print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.get("allred"))
+```
+
+- **Arguments.** The selection is an `ObjectQuery` or its fields as keywords; `limit` is
+  refused. `statistics` names `count`, `sum`, `mean`, `std_dev`, `min`, `max`, `density` and
+  `area_fraction`; the count is always computed. `percentiles` (0 to 100) and `bins` (2 to 1024
+  ascending histogram edges) add those two statistics. Everything that reads values needs
+  `measurement`.
+- **Groups.** `group_by` is `None`, `"label"` (the producing stage's label),
+  `("labels_of", stage)`, `"parent"` or `("regions_of", layer)`. With `"regions_of"` an object
+  belongs to the regions that hold its anchor pixel, and `regions` (an `ObjectQuery`) narrows
+  which objects of the layer are regions. `include_ungrouped=False` leaves out the objects in
+  no group.
+- **The dict.** The library's JSON: `measurement`, `assertedBy`, `groupBy`, `statistics`,
+  `areaUnit` and `densityUnit` (when the workspace has a pixel size) and `groups`. A group has
+  `key` (`None`, `{"label": name}` or `{"object": {"layer": name, "anchor": [x, y]}}`),
+  `count`, `measured` and, as asked for, `sum`, `mean`, `stdDev`, `min`, `max`,
+  `percentiles` (`[{"p", "value"}]`), `histogram` (`edges`, `counts`, `below`, `above`),
+  `areaSquareMicrometres`, `densityPerSquareMillimetre` and `areaFraction`. A figure that is
+  undefined is left out. For example, with `group_by=("regions_of", "regions")` and
+  `statistics=("count", "density")`:
+
+  ```python
+  {"groupBy": "RegionsOf", "statistics": ["Count", "Density"],
+   "areaUnit": "um2", "densityUnit": "per_mm2",
+   "groups": [{"key": {"object": {"layer": "regions", "anchor": [0, 0]}},
+               "count": 1, "measured": 0, "areaSquareMicrometres": 40000.0,
+               "densityPerSquareMillimetre": 25.0}]}
+  ```
+- **Asserted values.** `asserted_by=stage` reads the measurement as that stage asserted it,
+  such as `class` of a classifier or `<prefix>.h_score` of a score stage, which records and
+  DataFrames do not carry.
+- **Scores.** `score_summary(..., classes=stage, bins=2 or 4)` counts the selected cells by
+  the `class_measurement` (default `"class"`) the stage asserted; bins from `positive_from` up
+  are positive. It returns `bins`, `positiveFrom`, `minimumCells`, `cells`, `unclassified`,
+  `counts`, `positive` and, when there is a classified cell, `positivity`, `hScore` and
+  `allred` (the last two with four bins only). Before the stage has completed, every cell is
+  unclassified.
+- **Integrated intensity.** The measurement kind `IntensityIntegrated`, which a segmenter or
+  `measure.intensity` records only when `measurements` names it, is the sum of the samples
+  over the object's level-0 pixel area: `plane.<i>.integrated` (beside `plane.<i>.mean` when
+  `PlaneMean` is named too) and, from `segment.expand_cells`,
+  `<compartment>.plane.<i>.integrated`.

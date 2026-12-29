@@ -34,6 +34,8 @@ void bindWorkspace(py::module_& m);
 void bindStages(py::module_& m);
 /// Binds object queries of a _Workspace by name: _query, _Cursor, _count, _get, _measurement_names.
 void bindObjects(py::module_& m);
+/// Binds _summarise, _score_summary and _layer_names: summaries of a _Workspace's objects by name.
+void bindAggregates(py::module_& m);
 /// Binds _export: one export of a _Workspace through the library's writeExport.
 void bindExports(py::module_& m);
 

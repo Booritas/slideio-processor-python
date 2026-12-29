@@ -135,6 +135,12 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   rasters), and a definition with no pipeline, import or rule. The library refuses the other
   declarations at declare and an unknown rule name at the run. Tests:
   `tests/test_object_stages.py`.
+- Summaries: `Workspace.summarise` (the library's `Workspace::aggregate`) and
+  `Workspace.score_summary` (`scoreSummary` on the workspace's store). Native code in
+  `src/aggregates.cpp` (`_summarise`, `_score_summary`, `_layer_names`) resolves names and runs
+  with the GIL released, and returns the library's JSON text. `slideio_processor/_aggregates.py`
+  holds the argument checks and puts names back for ids: `assertedBy` gets the stage name given,
+  a group key's `object.layer` the layer name. Tests: `tests/test_summarise.py`.
 - `StageInfo` carries `outcome` and `counters` (store v3); a cancelled run leaves
   `StageStatus.CANCELLED` with outcome `"cancelled"`; a cancellation seen before the run starts
   changes nothing (the stage keeps its status).

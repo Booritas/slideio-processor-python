@@ -10,6 +10,7 @@ from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy
 
+from . import _aggregates
 from . import objects as _objects
 from ._loader import load_native
 from ._runner import operation_causes, run_interruptibly
@@ -564,6 +565,40 @@ class Workspace:
         names = _objects.requested_names(handle, measurements)
         cursor = _objects._open_cursor(self, query)
         return _objects.summary(_objects.batches(self, cursor, 10000, names, False), names)
+
+    def summarise(self, query: Optional[ObjectQuery] = None, *, measurement: Optional[str] = None,
+                  statistics: Sequence[str] = ("count",), percentiles: Sequence[float] = (),
+                  bins: Optional[Sequence[float]] = None, group_by=None, regions: Optional[ObjectQuery] = None,
+                  include_ungrouped: bool = True, asserted_by: Optional[str] = None, **filters) -> dict:
+        """Statistics of the objects a query selects, in groups, computed by the library.
+
+        statistics: names among "count", "sum", "mean", "std_dev", "min", "max", "density" and
+        "area_fraction"; the count is always computed, and all but "count", "density" and
+        "area_fraction" need a measurement. percentiles: numbers from 0 to 100 (adds the
+        percentile statistic). bins: the histogram's edges, a strictly ascending sequence of 2
+        to 1024 numbers (adds the histogram statistic). group_by: None, "label" (the producer's
+        label), ("labels_of", stage), "parent" or ("regions_of", layer); regions, an
+        ObjectQuery given only with "regions_of", narrows which objects of the layer are
+        regions. include_ungrouped: whether objects in no group form a group, whose key is
+        None. asserted_by: a stage name; the measurement as that stage asserted it.
+
+        Returns the library's JSON parsed; "assertedBy" carries the stage name and a group
+        key's object the layer name. Density and areas use the workspace's pixel size."""
+        handle = self._handle()
+        return _aggregates.summarise(handle, _objects.query_of(query, filters), measurement, statistics,
+                                     percentiles, bins, group_by, regions, include_ungrouped, asserted_by)
+
+    def score_summary(self, query: Optional[ObjectQuery] = None, *, classes: str, bins: int,
+                      positive_from: int = 1, class_measurement: str = "class", **filters) -> dict:
+        """The positivity, H-score and Allred figures over the cells the query selects,
+        classified by the stage classes: its assertions of class_measurement are the bins, 0 to
+        bins - 1, with bins 2 or 4 and the positive ones from positive_from up. Returns the
+        library's JSON parsed: bins, positiveFrom, minimumCells, cells, unclassified, counts,
+        positive, positivity, hScore and allred, the last three only when there is a classified
+        cell (hScore and allred only with four bins)."""
+        handle = self._handle()
+        return _aggregates.score_summary(handle, _objects.query_of(query, filters), classes, bins, positive_from,
+                                         class_measurement)
 
     def export(self, specs, out, *, slide_id="", progress: Optional[Callable[[str, float, int, int], None]] = None,
                cancellation: Optional[Cancellation] = None) -> Tuple[ExportResult, ...]:

@@ -23,5 +23,6 @@ PYBIND11_MODULE(slideio_processor_native, m) {
     bindWorkspace(m);
     bindStages(m);
     bindObjects(m);
+    bindAggregates(m);
     bindExports(m);
 }
