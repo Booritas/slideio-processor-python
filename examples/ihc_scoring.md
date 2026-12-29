@@ -39,7 +39,8 @@ python examples/ihc_scoring.py slide.svs --workspace ws --out out --cutoffs 0.2,
 ```
 
 Keep `--roi` the same between runs of one workspace. Another region is another nuclei stage,
-and everything after the tissue detection runs again.
+and everything after the tissue detection runs again. The tissue stage ignores `--roi` and only
+nuclei and cells are restricted to it, so a tissue row's scores cover only the cells inside it.
 
 ## 3. What the script does
 
@@ -170,7 +171,7 @@ the stages that depend on it.
 | `--cutoffs`, `--compartment` | `classify`, `score` |
 | `--prefix` | `score` |
 | `--cell-radius-um` | `cells`, `classify`, `score` |
-| a threshold option, `--nucleus-diameter-um` | `nuclei`, `cells`, `classify`, `score` |
+| a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
 
 Use a separate workspace for each slide and scene.

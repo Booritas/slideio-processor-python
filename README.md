@@ -418,13 +418,14 @@ from slideio_processor import ObjectQuery, ObjectRule, StageDefinition
 ws.declare_stage(StageDefinition(
     "classify",
     selects_objects=ObjectQuery(layer="nuclei"),
-    object_rule=ObjectRule.threshold_classes("area", [200, 600], ["small", "medium", "large"])))
+    object_rule=ObjectRule.threshold_classes("area", [200, 600, 1200],
+                                              ["tiny", "small", "medium", "large"])))
 ws.run_stage("classify")
 
 ws.declare_stage(StageDefinition(
     "score", selects_objects=ObjectQuery(layer="regions"),
     reads_layers=("nuclei",), depends_on=("classify",),
-    object_rule=ObjectRule.score("nuclei", "classify", 3, "nuclei_score")))
+    object_rule=ObjectRule.score("nuclei", "classify", 4, "nuclei_score")))
 result = ws.run_stage("score")
 print(result.objects_annotated, result.objects_skipped)
 ```
@@ -434,8 +435,10 @@ print(result.objects_annotated, result.objects_skipped)
   `ObjectRule.score` (`object.score`) counts the classified objects of a layer in each
   selected region (the stage must name that layer in `reads_layers`) and asserts
   `<prefix>.cells`, `.unclassified`, `.positive`, `.positivity`, `.h_score` and `.allred`
-  on it. `ObjectRule(name, parameters)` spells any rule that `registered_rules()` lists; an
-  unknown name fails when the stage runs.
+  on it. Its `bins` is 2 or 4 and equals the number of classes the `classes` stage produces.
+  That stage must be listed in `depends_on`; the rule refuses the stage otherwise.
+  `ObjectRule(name, parameters)` spells any rule that `registered_rules()` lists; an unknown
+  name fails when the stage runs.
 - **Dependencies.** A stage depends on the stages that write its selection's layer. Name a
   stage whose labels or measurements the rule or the selection reads in `depends_on`, or a
   re-run of it may not make this stage stale.
@@ -477,14 +480,17 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   `("labels_of", stage)`, `"parent"` or `("regions_of", layer)`. With `"regions_of"` an object
   belongs to the regions that hold its anchor pixel, and `regions` (an `ObjectQuery`) narrows
   which objects of the layer are regions. `include_ungrouped=False` leaves out the objects in
-  no group.
+  no group. An object contributes its whole area to its region, so `area_fraction` can
+  exceed 1 under `"regions_of"`.
 - **The dict.** The library's JSON: `measurement`, `assertedBy`, `groupBy`, `statistics`,
   `areaUnit` and `densityUnit` (when the workspace has a pixel size) and `groups`. A group has
   `key` (`None`, `{"label": name}` or `{"object": {"layer": name, "anchor": [x, y]}}`),
   `count`, `measured` and, as asked for, `sum`, `mean`, `stdDev`, `min`, `max`,
   `percentiles` (`[{"p", "value"}]`), `histogram` (`edges`, `counts`, `below`, `above`),
   `areaSquareMicrometres`, `densityPerSquareMillimetre` and `areaFraction`. A figure that is
-  undefined is left out. For example, with `group_by=("regions_of", "regions")` and
+  undefined is left out. A `measurement` name that no object carries is not an error:
+  `measured` is 0, `sum` is 0, and there is no mean, deviation, extreme or percentile. For
+  example, with `group_by=("regions_of", "regions")` and
   `statistics=("count", "density")`:
 
   ```python
@@ -506,6 +512,6 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
 - **Integrated intensity.** The measurement kind `IntensityIntegrated`, which a segmenter or
   `measure.intensity` records only when `measurements` names it, is the sum of the samples
   over the object's level-0 pixel area. Its names are:
-  - `intensity.<c>.integrated`, for each measured channel `c`;
+  - `intensity.<c>.integrated`, where `c` is the input plane index in the chain;
   - `plane.<i>.integrated`, for each input plane `i`, only when `PlaneMean` is named as well;
   - `<compartment>.plane.<i>.integrated`, from `segment.expand_cells`.
