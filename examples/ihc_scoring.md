@@ -92,14 +92,17 @@ nucleus, not a segmentation of the cell body.
   meet halfway between their nuclei.
 - **`propagation`** gives each pixel to the nucleus with the cheapest path to it. A step costs its
   length, and more where the hematoxylin optical density changes. A path that costs more than the
-  radius is not taken, so a cell never reaches further than `--cell-radius-um`.
+  radius is not taken, so a cell never reaches further than `--cell-radius-um`. An optional ceiling
+  keeps dense stain, such as the soft edge of a dark nucleus, from adding to the cost.
 
 ```
 python examples/ihc_scoring.py slide.svs --workspace ws --out out \
-    --roi 2200,4500,1000,1000 --cell-growth propagation --cell-intensity-weight 120
+    --roi 2200,4500,1000,1000 --cell-growth propagation --cell-intensity-weight 120 \
+    --cell-intensity-ceiling 0.05
 ```
 
-The 120 only shows the syntax; the weight has no default and must be given.
+The 120 and the 0.05 only show the syntax. The weight has no default and must be given. The
+ceiling can be left out.
 
 **What the path reads.** Only the hematoxylin plane, not the DAB. With enough weight, unstained
 gaps, lumina and the tissue edge stop a cell, and the border between two nuclei falls on the
@@ -124,12 +127,28 @@ contrast is the cytoplasm's own value.
 - A very large weight makes any change in the cytoplasm cost more than the radius. The cell then
   stays on its nucleus, and `--compartment cytoplasm` has little to read.
 
+**`--cell-intensity-ceiling`** is a hematoxylin optical density. For the cost of the path only, a
+pixel above it counts as the ceiling. Stain denser than the ceiling then never costs more than the
+length of the path, and a paler gap still does. Without the option nothing is capped.
+
+- Set it at the cytoplasm's typical hematoxylin. `cytoplasm.plane.0.mean` in `cells.csv` of a
+  distance run gives a rough value: the ring can hold glass, which lowers it, and the edge of the
+  nucleus, which raises it.
+- Soft-edged blue nuclei raise it most. Prefer the values of positive cells whose nuclei show little
+  hematoxylin, if there are any. Otherwise start from the lower values.
+- Too high a ceiling still charges part of the nucleus's edge, and the cells stay too small.
+- Too low a ceiling takes contrast from the gaps. At or below the gap's own value the weight does
+  nothing.
+- It changes the growth only. The measurements are taken from the plane as it is, and pixels
+  without a finite value still block a path.
+
 **Dark nuclei.** The step out of a detected nucleus costs only its length, so the stain inside the
 outline does not hold the cell back. Stain just outside the outline does. Where a nucleus fades
 out over a few pixels, or the detected outline is smaller than the nucleus, the path pays for
-that fall. A dark blue nucleus with a soft edge can therefore keep its cell close to its outline
-at the rule's weight. The few cytoplasm pixels left are then mostly the nucleus's own edge.
-Negative nuclei are the blue ones, so this can affect them more than the positive ones.
+that fall. Without a ceiling, a dark blue nucleus with a soft edge can therefore keep its cell close
+to its outline at the rule's weight. The few cytoplasm pixels left are then mostly the nucleus's own
+edge. Negative nuclei are the blue ones, so this can affect them more than the positive ones. A
+ceiling at the cytoplasm's hematoxylin takes that charge away.
 
 **Measured.** These are synthetic, noise-free slides; no real slide was measured. The pixel size
 is 1 µm, the radius 12 px and the tissue's hematoxylin optical density 0.051, on glass at 0. The
@@ -149,29 +168,44 @@ On the first slide the nuclei are brown, with the hematoxylin of the tissue arou
 - The border between B and C is on the line from the rule's weight on.
 
 The second slide has the same geometry with blue nuclei, hematoxylin 0.92. The third is the second
-blurred by 1 px, so that the nuclei have a soft edge:
+blurred by 1 px, so that the nuclei have a soft edge. The table gives A's `cytoplasm.area` without
+a ceiling and with `--cell-intensity-ceiling 0.051`, the tissue's own value:
 
-| `--cell-growth` | Weight | A's `cytoplasm.area`, sharp edge | A's `cytoplasm.area`, soft edge |
-|---|---|---|---|
-| `distance` | — | 816 | 816 |
-| `propagation` | 14 | 726 | 624 |
-| `propagation` | 117 | 631 | 60 |
-| `propagation` | 469 | 621 | 52 |
+| `--cell-growth` | Weight | Sharp edge | Sharp edge, ceiling | Soft edge | Soft edge, ceiling |
+|---|---|---|---|---|---|
+| `distance` | — | 816 | — | 816 | — |
+| `propagation` | 14 | 726 | 773 | 624 | 775 |
+| `propagation` | 117 | 631 | 676 | 60 | 706 |
+| `propagation` | 234 | 621 | 665 | 52 | 661 |
+| `propagation` | 469 | 621 | 665 | 52 | 651 |
 
-- With a sharp edge the blue cells have the same bounding boxes as the brown ones at 117 and 469.
-- With a soft edge A is almost only its nucleus at 117. At 14 it still grows, but that weight is
-  too low for the white line: B's cell reaches across it.
+- With a sharp edge and no ceiling the blue cells have the same bounding boxes as the brown ones at
+  117 and 469. With the ceiling their areas are the same too.
+- With a soft edge and no ceiling A is almost only its nucleus at 117. At 14 it still grows, but
+  that weight is too low for the white line: B's cell reaches across it.
+- With the ceiling the soft-edged A has its cytoplasm back at every weight.
+- The blur also fills the white line, to a hematoxylin of about 0.018. Its contrast is then lower
+  and 117 is below the rule's weight: B's cell takes the line, and C's starts behind it. At 234 the
+  line is neither cell's.
+- On the brown slide the cells stop at the glass and the line as before. At 117 A grows from 665
+  to 676, because 0.051 is just below the tissue's exact value. With 0.052 the cells are those
+  without a ceiling.
+- On the soft slide `cytoplasm.plane.0.mean` of the distance run is 0.071 to 0.081, not 0.051. With
+  its median, 0.078, as the ceiling, A has 578 at 117 and 371 at 234.
 
 **How to choose.** Compare settings on `cells.geojson` over the same region of the slide.
 
 1. Keep `distance` unless cells visibly reach into glass or across gaps.
 2. Read the cytoplasm's hematoxylin from `cytoplasm.plane.0.mean` in `cells.csv` of a distance run.
    It is a rough value: the ring can hold glass and the edge of the nucleus.
-3. Run `propagation` with the weight of the rule.
-4. If cells still enter the gaps, raise the weight, up to about twice.
-5. Compare `cytoplasm.area` with the distance run, for negative and positive cells separately. If
-   the negative cells have lost most of theirs, lower the weight. If no weight does both, use
-   `distance`.
+3. Run `propagation` with the weight of the rule. Compare `cytoplasm.area` with the distance run, for
+   negative and positive cells separately.
+4. If negative (blue) cells have lost most of their cytoplasm and positive cells have not, set
+   `--cell-intensity-ceiling` at the cytoplasm's hematoxylin from step 2 and re-run. If they are
+   still much smaller than the positive ones, the value was too high: lower it a little.
+5. If cells still enter the gaps, raise the weight, up to about twice.
+6. Compare `cytoplasm.area` again. If cells have lost most of their cytoplasm, lower the weight. If
+   no setting keeps the cytoplasm and stops at the gaps, use `distance`.
 
 ## 4. Output
 
@@ -261,7 +295,7 @@ the stages that depend on it.
 |---|---|
 | `--cutoffs`, `--compartment` | `classify`, `score` |
 | `--prefix` | `score` |
-| `--cell-radius-um`, `--cell-growth`, `--cell-intensity-weight` | `cells`, `classify`, `score` |
+| `--cell-radius-um`, `--cell-growth`, `--cell-intensity-weight`, `--cell-intensity-ceiling` | `cells`, `classify`, `score` |
 | a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
 
@@ -277,7 +311,7 @@ Use a separate workspace for each slide and scene.
 | Stroma or cytoplasm counted as nuclei | Threshold too low, or DAB outside the nuclei | A higher `--hematoxylin-threshold` |
 | Large nuclei missing | Nuclei wider than 15 um are removed by the chain | No option here; see `--max-nucleus-size-um` of `nucleus_segmentation.py` |
 | A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight) |
-| Cells barely larger than their nuclei in propagation mode | Weight too large for the tissue, or for the soft edge of dark nuclei | A lower `--cell-intensity-weight`, or `--cell-growth distance` |
+| Cells barely larger than their nuclei in propagation mode | Dark or soft-edged nuclei, whose own stain is charged; otherwise a weight too large for the tissue | For dark or soft-edged nuclei `--cell-intensity-ceiling` at the cytoplasm's hematoxylin ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)); for the rest a lower `--cell-intensity-weight` |
 | Positivity differs from a reader's | Cut-offs not calibrated, or the wrong compartment | [Section 5](#5-choosing-the-cut-offs) |
 | `IHC scoring needs an RGB scene` | Grey or multichannel scene | Pick the brightfield scene with `--scene` |
 | `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |
@@ -299,6 +333,7 @@ Use a separate workspace for each slide and scene.
 | `--cell-radius-um` | 3.0 | How far a cell reaches beyond its nucleus; the upper limit with `--cell-growth propagation` |
 | `--cell-growth` | `distance` | `distance` or `propagation`: how a cell grows from its nucleus ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)) |
 | `--cell-intensity-weight` | required with `propagation` | Cost of a change in hematoxylin, in pixels per unit of optical density; at least 0; refused with `distance` |
+| `--cell-intensity-ceiling` | none | With `propagation`, optional: hematoxylin optical density above which denser stain costs no more along the path; set it at the cytoplasm's typical value; any finite number; refused with `distance` |
 | `--prefix` | `ki67` | Prefix of the score columns |
 | `--threshold-method` | `multi-otsu` | How the nucleus threshold is set; the methods are those of [nucleus_segmentation.py](nucleus_segmentation.md#5-choosing-the-threshold) |
 | `--hematoxylin-threshold` | — | Fixed nucleus cut-off; here in the optical density of hematoxylin **plus DAB** |
