@@ -106,7 +106,8 @@ ceiling can be left out.
 
 **What the path reads.** Only the hematoxylin plane, not the DAB. With enough weight, unstained
 gaps, lumina and the tissue edge stop a cell, and the border between two nuclei falls on the
-palest line between them. The counterstain is faint outside the nuclei, so the weights are large.
+palest line between them. A nucleus that lies directly against the glass is the exception, see
+below. The counterstain is faint outside the nuclei, so the weights are large.
 
 **`--cell-intensity-weight`** is in pixels per unit of hematoxylin optical density: how many
 pixels of path a change of 1 costs. Start from
@@ -119,9 +120,13 @@ contrast is the cytoplasm's own value.
 
 - This weight puts the border between two neighbours on the gap. It does not stop every cell at
   the tissue edge: a nucleus close to the edge can still grow a little beyond it. From
-  R / contrast on, crossing into the gap costs more than the whole radius.
-- Where a nucleus touches a gap, the step into it is free of the extra cost. Use up to twice the
-  rule's weight, R / contrast, there.
+  R / contrast on, crossing into the gap costs more than the whole radius, unless the nucleus
+  touches it.
+- Where a nucleus touches a gap, the step into it is free of the extra cost. The border with a
+  neighbour across the gap can then need up to twice the rule's weight, R / contrast.
+- A nucleus whose detected outline lies directly against bare glass grows into it at any weight. The
+  first step is free, and the glass beyond is even, so nothing more is charged. Where the stain
+  fades into the glass over a few pixels, a higher weight still holds the cell back.
 - The weight is not the way to make cells smaller. How far a cell reaches in even tissue is
   set by `--cell-radius-um`.
 - A very large weight makes any change in the cytoplasm cost more than the radius. The cell then
@@ -166,6 +171,9 @@ On the first slide the nuclei are brown, with the hematoxylin of the tissue arou
 
 - By distance, A takes 7 px of glass. At the rule's weight it takes 1, and at 469 none.
 - The border between B and C is on the line from the rule's weight on.
+- With A moved 5 px to the left, its detected outline touches the glass. Its cell then holds 227
+  pixels of glass at 117, 469 and 1000 alike, against 265 by distance. One pixel further from the
+  glass, it stops at the tissue edge at 469.
 
 The second slide has the same geometry with blue nuclei, hematoxylin 0.92. The third is the second
 blurred by 1 px, so that the nuclei have a soft edge. The table gives A's `cytoplasm.area` without
@@ -180,10 +188,13 @@ a ceiling and with `--cell-intensity-ceiling 0.051`, the tissue's own value:
 | `propagation` | 469 | 621 | 665 | 52 | 651 |
 
 - With a sharp edge and no ceiling the blue cells have the same bounding boxes as the brown ones at
-  117 and 469. With the ceiling their areas are the same too.
+  117 and 469. With the ceiling their areas are those of the brown cells with the same ceiling, 676
+  and 665.
 - With a soft edge and no ceiling A is almost only its nucleus at 117. At 14 it still grows, but
   that weight is too low for the white line: B's cell reaches across it.
 - With the ceiling the soft-edged A has its cytoplasm back at every weight.
+- With the soft-edged A moved 5 px to the left, against the glass, and the ceiling, its cell reaches
+  x = 43 at 117 and x = 48 at 469. The weight does count there.
 - The blur also fills the white line, to a hematoxylin of about 0.018. Its contrast is then lower
   and 117 is below the rule's weight: B's cell takes the line, and C's starts behind it. At 234 the
   line is neither cell's.
@@ -198,12 +209,15 @@ a ceiling and with `--cell-intensity-ceiling 0.051`, the tissue's own value:
 1. Keep `distance` unless cells visibly reach into glass or across gaps.
 2. Read the cytoplasm's hematoxylin from `cytoplasm.plane.0.mean` in `cells.csv` of a distance run.
    It is a rough value: the ring can hold glass and the edge of the nucleus.
-3. Run `propagation` with the weight of the rule. Compare `cytoplasm.area` with the distance run, for
+3. Run `propagation` with the weight of the rule. Its contrast comes from the same rough value, and
+   too high a value gives too low a weight. Compare `cytoplasm.area` with the distance run, for
    negative and positive cells separately.
 4. If negative (blue) cells have lost most of their cytoplasm and positive cells have not, set
    `--cell-intensity-ceiling` at the cytoplasm's hematoxylin from step 2 and re-run. If they are
    still much smaller than the positive ones, the value was too high: lower it a little.
-5. If cells still enter the gaps, raise the weight, up to about twice.
+5. If cells still enter the gaps, raise the weight, up to about twice. Do not judge by nuclei that lie
+   directly against the glass: their cells can enter it at any weight. If raising the weight changes
+   nothing for the other cells either, the ceiling is too low: raise it.
 6. Compare `cytoplasm.area` again. If cells have lost most of their cytoplasm, lower the weight. If
    no setting keeps the cytoplasm and stops at the gaps, use `distance`.
 
@@ -310,7 +324,7 @@ Use a separate workspace for each slide and scene.
 | Pale negative nuclei missed | Threshold too high, often because dark DAB nuclei raise it | A lower `--hematoxylin-threshold`, or `--threshold-method percentile` |
 | Stroma or cytoplasm counted as nuclei | Threshold too low, or DAB outside the nuclei | A higher `--hematoxylin-threshold` |
 | Large nuclei missing | Nuclei wider than 15 um are removed by the chain | No option here; see `--max-nucleus-size-um` of `nucleus_segmentation.py` |
-| A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight) |
+| A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight). No weight stops a cell whose nucleus lies directly against bare glass |
 | Cells barely larger than their nuclei in propagation mode | Dark or soft-edged nuclei, whose own stain is charged; otherwise a weight too large for the tissue | For dark or soft-edged nuclei `--cell-intensity-ceiling` at the cytoplasm's hematoxylin ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)); for the rest a lower `--cell-intensity-weight` |
 | Positivity differs from a reader's | Cut-offs not calibrated, or the wrong compartment | [Section 5](#5-choosing-the-cut-offs) |
 | `IHC scoring needs an RGB scene` | Grey or multichannel scene | Pick the brightfield scene with `--scene` |

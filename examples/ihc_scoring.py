@@ -226,9 +226,10 @@ def build_parser():
     parser.add_argument("--cell-intensity-ceiling", type=_ceiling,
                         help="with propagation: hematoxylin optical density above which denser "
                              "stain costs no more along the path; set it at the cytoplasm's "
-                             "typical value (cytoplasm.plane.0.mean of a distance run) so that "
-                             "a dark or soft-edged nucleus does not hold its cell back; no "
-                             "effect on paler gaps")
+                             "typical value, so that a dark or soft-edged nucleus does not hold "
+                             "its cell back; cytoplasm.plane.0.mean of a distance run is a rough "
+                             "guide that reads high around soft dark nuclei; too low a value "
+                             "takes contrast from the gaps (see ihc_scoring.md, section 3.4)")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,

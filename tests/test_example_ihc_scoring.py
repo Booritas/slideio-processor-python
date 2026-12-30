@@ -291,6 +291,45 @@ def test_propagation_rule_weight(example, gap_slide, tmp_path):
     assert cells["B"]["cytoplasm"] == 679 and cells["C"]["cytoplasm"] == 702  # as at 469
 
 
+def test_a_nucleus_touching_the_glass_grows_into_it_at_any_weight(example, tmp_path, monkeypatch):
+    """A centred at x 55, detected at x 50..60: bare glass touches the outline above and below the
+    drawn disc's rim at x 49. The step out of the nucleus is free of the extra cost and the glass
+    is even, so the weight never counts: the cell holds 227 glass pixels, against 265 by
+    distance."""
+    def glass(cell):  # the glass is 0 on plane 0, the rest of the ring is at _TISSUE_H
+        return cell["cytoplasm"] * (1 - cell["hematoxylin"] / _TISSUE_H)
+
+    monkeypatch.setitem(_GAP_NUCLEI, "A", (55, 150))
+    slide = _gap_picture(tmp_path / "touching.png", (144, 86, 61))
+    a = _gap_cells(example, slide, tmp_path)["A"]
+    assert a["left"] == 38 and a["cytoplasm"] == 816
+    assert glass(a) == pytest.approx(265, abs=0.5)
+    for weight in (_RULE_WEIGHT, _STOP_WEIGHT, 1000):
+        a = _gap_cells(example, slide, tmp_path, *_propagation(weight))["A"]
+        # Not 38: straight out lies the rim, and the step from it into the glass is charged. The
+        # free step past it is a diagonal one, so x 39 costs 11.41 and x 38 would cost 12.41.
+        assert a["nucleus"] == 93 and a["left"] == 39 and a["cytoplasm"] == 745
+        assert glass(a) == pytest.approx(227, abs=0.5)
+
+    # One pixel further right the step into the glass is charged, and the cell stops at it.
+    monkeypatch.setitem(_GAP_NUCLEI, "A", (56, 150))
+    beside = tmp_path / "beside"  # another slide needs another workspace
+    beside.mkdir()
+    slide = _gap_picture(beside / "beside.png", (144, 86, 61))
+    a = _gap_cells(example, slide, beside, *_propagation(_STOP_WEIGHT))["A"]
+    assert a["left"] == 50 and a["cytoplasm"] == 542
+
+
+def test_a_soft_edge_at_the_glass_is_still_charged(example, tmp_path, monkeypatch):
+    """The touching nucleus, blue and blurred by 1 px, with the ceiling: the stain fades into the
+    glass over a few pixels, so there the weight does count."""
+    monkeypatch.setitem(_GAP_NUCLEI, "A", (55, 150))
+    slide = _gap_picture(tmp_path / "soft_touching.png", (70, 40, 120), blur=1)
+    for weight, left, area in ((_RULE_WEIGHT, 43, 655), (_STOP_WEIGHT, 48, 534)):
+        a = _gap_cells(example, slide, tmp_path, *_propagation(weight, _CEILING))["A"]
+        assert a["left"] == left and a["cytoplasm"] == area
+
+
 @pytest.mark.parametrize("weight, left, areas", [
     (_RULE_WEIGHT, 49, [631, 646, 669]), (_STOP_WEIGHT, 50, [621, 646, 669])])
 def test_blue_nuclei_grow_like_brown_ones(example, tmp_path, weight, left, areas):
@@ -390,7 +429,14 @@ def test_mode_change_reruns_the_cells_stage(example, gap_slide, tmp_path, capsys
     cells, lines, parameters = run(*_propagation(_STOP_WEIGHT))
     assert_only_the_cells_reran(lines)
     assert parameters["growth"] == "Propagation" and parameters["intensityWeight"] == _STOP_WEIGHT
+    assert "intensityCeiling" not in parameters
     assert cells["A"]["left"] == 50
+
+    cells, lines, parameters = run(*_propagation(_STOP_WEIGHT, _CEILING))
+    assert_only_the_cells_reran(lines)
+    assert parameters["intensityWeight"] == _STOP_WEIGHT
+    assert parameters["intensityCeiling"] == _CEILING
+    assert cells["A"]["cytoplasm"] == 665  # 654 without the ceiling
 
     cells, lines, parameters = run()
     assert_only_the_cells_reran(lines)
