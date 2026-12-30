@@ -1,6 +1,7 @@
 """examples/ihc_scoring.py on a synthetic H-DAB picture."""
 import csv
 import importlib.util
+import json
 import os
 
 import pytest
@@ -164,3 +165,143 @@ def test_growth_options_refused(example, capsys, argv, message):
     with pytest.raises(SystemExit) as e:
         example.main(["slide.svs", "--workspace", "ws", "--out", "out", *argv])
     assert e.value.code == 2 and message in capsys.readouterr().err
+
+
+_GAP_NUCLEI = {"A": (60, 150), "B": (300, 400), "C": (326, 400)}
+_TISSUE_H = 0.05115  # hematoxylin optical density of the tissue colour (240, 190, 215); white is 0
+_GAP_RADIUS = 12
+_RULE_WEIGHT = round(_GAP_RADIUS / (2 * _TISSUE_H))  # 117, the manual's rule with contrast h
+_STOP_WEIGHT = round(2 * _GAP_RADIUS / _TISSUE_H)    # 469: one step into the white costs 24
+
+
+def _gap_picture(path, nucleus):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (600, 600), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 50, 549, 549), fill=(240, 190, 215))
+    draw.rectangle((312, 380, 313, 420), fill=(255, 255, 255))
+    for cx, cy in _GAP_NUCLEI.values():
+        draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=nucleus)
+    image.save(path)
+    return path
+
+
+@pytest.fixture
+def gap_slide(tmp_path):
+    """A 600x600 RGB PNG: white, a tissue square from 50 to 549, a white line two pixels wide
+    (x 312..313, y 380..420) and three nuclei of radius 6 px: A 4 px inside the left tissue
+    edge, B and C either side of the line.
+
+    The tissue's hematoxylin optical density h is 0.05115 (cytoplasm.plane.0.mean of a cell
+    that holds no white pixel). The nuclei are a DAB brown (0.78 on plane 1) whose hematoxylin
+    is the tissue's to 3e-6, so that leaving the nucleus costs a path nothing extra and only the
+    white does. A cell never leaves a blue nucleus (0.92) at these weights: see
+    test_propagation_keeps_a_dark_nucleus_at_its_outline.
+
+    The nuclei stage finds each disc one pixel smaller at its four extremes: A is x 55..65,
+    B 295..305, C 321..331, 93 pixels each."""
+    return _gap_picture(tmp_path / "gap.png", (144, 86, 61))
+
+
+def _gap_cells(example, slide, tmp_path, *more):
+    """The cells of A, B and C by name: the rows of cells.csv, the measurements as numbers."""
+    example.main(_argv(slide, tmp_path, "--cell-radius-um", str(_GAP_RADIUS), *more))
+    with open(tmp_path / "out" / "cells.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+    assert len(rows) == 3
+    cells = {}
+    for name, (cx, cy) in _GAP_NUCLEI.items():
+        # the pixel size is 1 um, so centroid.x.um is in pixels
+        row = min(rows, key=lambda r: (float(r["centroid.x.um"]) - cx) ** 2
+                  + (float(r["centroid.y.um"]) - cy) ** 2)
+        left = float(row["bbox_x"])
+        cells[name] = {"left": left, "right": left + float(row["bbox_width"]),  # right: exclusive
+                       "nucleus": float(row["nucleus.area"]),
+                       "cytoplasm": float(row["cytoplasm.area"]),
+                       "hematoxylin": float(row["cytoplasm.plane.0.mean"])}
+    assert len({cell["left"] for cell in cells.values()}) == 3
+    return cells
+
+
+def _propagation(weight):
+    return "--cell-growth", "propagation", "--cell-intensity-weight", str(weight)
+
+
+def test_distance_growth_reaches_into_the_white(example, gap_slide, tmp_path):
+    cells = _gap_cells(example, gap_slide, tmp_path)
+    assert [cell["nucleus"] for cell in cells.values()] == [93, 93, 93]
+    assert cells["A"]["left"] == 43  # 55 - 12: 7 px into the white
+    # x 313 is 8 px from both nuclei and goes to B, the smaller anchor: B holds the whole line
+    assert cells["B"]["right"] == 314 and cells["C"]["left"] == 314
+    assert [cell["cytoplasm"] for cell in cells.values()] == [816, 762, 741]  # cells.csv
+    assert cells["C"]["hematoxylin"] == pytest.approx(_TISSUE_H, abs=1e-5)  # h: C holds no white
+    assert cells["A"]["hematoxylin"] < 0.045  # 0.0434: 123 of the 816 pixels are white
+
+
+@pytest.mark.parametrize("weight", [_STOP_WEIGHT, 1000])
+def test_propagation_stops_at_the_edge_and_the_line(example, gap_slide, tmp_path, weight):
+    cells = _gap_cells(example, gap_slide, tmp_path, *_propagation(weight))
+    assert cells["A"]["left"] == 50  # the first tissue pixel
+    assert cells["B"]["right"] == 312 and cells["C"]["left"] == 314  # nobody has the line
+    # cells.csv, the same at both weights; A had 816 with distance growth, 162 more
+    assert [cell["cytoplasm"] for cell in cells.values()] == [654, 679, 702]
+    for cell in cells.values():  # not one white pixel in any cytoplasm
+        assert cell["hematoxylin"] == pytest.approx(_TISSUE_H, abs=1e-5)
+
+
+def test_propagation_rule_weight(example, gap_slide, tmp_path):
+    assert _RULE_WEIGHT == 117 and _STOP_WEIGHT == 469
+    cells = _gap_cells(example, gap_slide, tmp_path, *_propagation(_RULE_WEIGHT))
+    # The step into the white costs sqrt(1 + (117 h)^2) = 6.07. A is at x 50 after 5 px, at 49
+    # for 11.07, and 48 would cost 12.07: one pixel of white, where distance growth takes seven.
+    assert cells["A"]["left"] == 49
+    assert cells["A"]["cytoplasm"] == 665  # cells.csv: 11 white pixels more than at 469
+    # B reaches x 311 after 6 px, so the line would cost it 12.07 too; C is 7 px from x 314
+    assert cells["B"]["right"] == 312 and cells["C"]["left"] == 314
+    assert cells["B"]["cytoplasm"] == 679 and cells["C"]["cytoplasm"] == 702  # as at 469
+
+
+def test_propagation_keeps_a_dark_nucleus_at_its_outline(example, tmp_path):
+    """Leaving a nucleus is charged like entering a gap. A blue nucleus is 0.92 in hematoxylin,
+    0.87 above the tissue, so from a weight of 12 / 0.87 = 14 on no path leaves it, far below
+    the 117 of the rule: no weight lets this cell grow and also stops it at the white."""
+    slide = _gap_picture(tmp_path / "blue.png", (70, 40, 120))
+    assert _gap_cells(example, slide, tmp_path)["A"]["cytoplasm"] == 816  # distance: as the brown one
+    cells = _gap_cells(example, slide, tmp_path, *_propagation(_RULE_WEIGHT))
+    assert cells["A"]["left"] == 54 and cells["A"]["right"] == 67  # the drawn disc, x 54..66
+    for cell in cells.values():
+        # the 36 pixels of the disc's rim that the nuclei stage left out, all of them blue
+        assert cell["nucleus"] == 93 and cell["cytoplasm"] == 36
+        assert cell["hematoxylin"] == pytest.approx(0.9246, abs=1e-4)
+
+
+def test_mode_change_reruns_the_cells_stage(example, gap_slide, tmp_path, capsys):
+    def run(*more):
+        capsys.readouterr()
+        cells = _gap_cells(example, gap_slide, tmp_path, *more)
+        lines = capsys.readouterr().out.splitlines()
+        with open(tmp_path / "out" / "ihc_pipeline.json", encoding="utf-8") as f:
+            stages = {stage["stage"]: stage for stage in json.load(f)["stages"]}
+        operations = {operation["name"]: operation["parameters"]
+                      for operation in stages["cells"]["pipeline"]["operations"]}
+        return cells, lines, operations["segment.expand_cells"]
+
+    def assert_only_the_cells_reran(lines):
+        assert "stage tissue: up to date" in lines and "stage nuclei: up to date" in lines
+        assert "stage cells: 3 objects written" in lines
+        assert "stage classify: 0 objects written, 3 objects annotated" in lines
+        assert "stage score: 0 objects written, 1 objects annotated" in lines
+
+    first, _, parameters = run()
+    assert "growth" not in parameters and "intensityWeight" not in parameters
+
+    cells, lines, parameters = run(*_propagation(_STOP_WEIGHT))
+    assert_only_the_cells_reran(lines)
+    assert parameters["growth"] == "Propagation" and parameters["intensityWeight"] == _STOP_WEIGHT
+    assert cells["A"]["left"] == 50
+
+    cells, lines, parameters = run()
+    assert_only_the_cells_reran(lines)
+    assert "growth" not in parameters and "intensityWeight" not in parameters
+    assert cells == first
