@@ -49,7 +49,7 @@ as today) and L the largest nucleus size in level pixels (`max(2 r, D / px)`):
 |---|---|
 | `sigmaMinPx` | 0.42 r (= 0.35 × 0.6 × 2r) |
 | `sigmaMaxPx` | 0.35 × 2 r = 0.7 r (the typical nucleus's own scale; **amended 2026-12-30** from 0.35 L, which merged every measured pair: see Measurements) |
-| `scales` | 3, or 1 when the two sigmas round equal to one decimal |
+| `scales` | 3 (the two sigmas never meet: see Measurements) |
 | `polarity` | `"Bright"` (hematoxylin OD and nuclear channels are bright at nuclei) |
 | `minimumDistancePx` | today's marker distance, `max(1, int(0.6 r))` |
 | `minimumValue` | `--seed-floor` |
@@ -105,3 +105,7 @@ since sigmaMax − sigmaMin ≥ 0.28 r ≥ 0.56.
 
 The synthetic slide's colours (the pair must be one mask object at the test's threshold);
 the test oracle for the library halos; where in `main` the three definitions are built.
+
+Follow-up: a padded mask and seeds region (restriction grown by the spacing) so the edge
+behaves as in distance mode, with the threshold still computed over the user's region; and a
+fluorescence end-to-end run of blob mode.

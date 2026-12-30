@@ -631,8 +631,7 @@ def test_seed_parameters_at_quarter_micron(example, parse):
 
 
 def test_seed_parameters_at_the_smallest_sizes(example, parse):
-    # r is at least 2, so the sigmas never come closer than 0.84 and 1.4:
-    # no pair of sizes reaches the one-scale case.
+    # r is at least 2, so the sigmas never come closer than 0.84 and 1.4.
     args = parse("--seeds", "blob", "--nucleus-diameter-um", "1", "--max-nucleus-size-um", "1")
     s = example.seed_parameters(1.0, args, "brightfield")
     assert s["sigma_min"] == pytest.approx(0.84) and s["sigma_max"] == pytest.approx(1.4)

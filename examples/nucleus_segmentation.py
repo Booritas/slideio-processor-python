@@ -44,7 +44,9 @@ from the library's built-in operations:
   from the seeds by segment.watershed). Where each of two touching nuclei gets its own seed,
   the cut follows the intensity valley between them. Nuclei whose blob responses merge into
   one maximum stay one object, including some that --seeds distance splits: compare both on an
-  overlay. Stained pixels no seed reaches are left out, and the script prints how many.
+  overlay. Stained pixels no seed reaches are left out, and the script prints how many. At the
+  edge of --roi and of the tissue it can lose nuclei that --seeds distance keeps, touching
+  groups without a printed count. A pixel whose stain is exactly 0 stays out of the nucleus.
 
 and writes:
 
@@ -450,7 +452,8 @@ def seed_parameters(pixel_um, args, mode):
     return {
         "sigma_min": sigma_min,
         "sigma_max": sigma_max,
-        "scales": 1 if round(sigma_min, 1) == round(sigma_max, 1) else 3,
+        # The two sigmas never meet: they differ by 0.28 times the radius, which is at least 2.
+        "scales": 3,
         "minimum_distance": p["marker_distance"],
         "minimum_value": args.seed_floor or 0.0,
         # gaussian_blur, blob_response (its widest kernel) and local_maxima (minimumDistancePx).
