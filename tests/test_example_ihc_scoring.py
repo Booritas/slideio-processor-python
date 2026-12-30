@@ -174,8 +174,8 @@ _RULE_WEIGHT = round(_GAP_RADIUS / (2 * _TISSUE_H))  # 117, the manual's rule wi
 _STOP_WEIGHT = round(2 * _GAP_RADIUS / _TISSUE_H)    # 469: one step into the white costs 24
 
 
-def _gap_picture(path, nucleus):
-    from PIL import Image, ImageDraw
+def _gap_picture(path, nucleus, blur=0):
+    from PIL import Image, ImageDraw, ImageFilter
 
     image = Image.new("RGB", (600, 600), (255, 255, 255))
     draw = ImageDraw.Draw(image)
@@ -183,6 +183,8 @@ def _gap_picture(path, nucleus):
     draw.rectangle((312, 380, 313, 420), fill=(255, 255, 255))
     for cx, cy in _GAP_NUCLEI.values():
         draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=nucleus)
+    if blur:
+        image = image.filter(ImageFilter.GaussianBlur(blur))
     image.save(path)
     return path
 
@@ -195,9 +197,9 @@ def gap_slide(tmp_path):
 
     The tissue's hematoxylin optical density h is 0.05115 (cytoplasm.plane.0.mean of a cell
     that holds no white pixel). The nuclei are a DAB brown (0.78 on plane 1) whose hematoxylin
-    is the tissue's to 3e-6, so that leaving the nucleus costs a path nothing extra and only the
-    white does. A cell never leaves a blue nucleus (0.92) at these weights: see
-    test_propagation_keeps_a_dark_nucleus_at_its_outline.
+    is the tissue's to 3e-6, so that only the white costs a path more than its length. The 3e-6
+    still counts at the radius itself: a path of exactly 12 px across the rim is over the cap
+    at these weights, and the pinned areas leave such pixels out.
 
     The nuclei stage finds each disc one pixel smaller at its four extremes: A is x 55..65,
     B 295..305, C 321..331, 93 pixels each."""
@@ -255,25 +257,43 @@ def test_propagation_rule_weight(example, gap_slide, tmp_path):
     cells = _gap_cells(example, gap_slide, tmp_path, *_propagation(_RULE_WEIGHT))
     # The step into the white costs sqrt(1 + (117 h)^2) = 6.07. A is at x 50 after 5 px, at 49
     # for 11.07, and 48 would cost 12.07: one pixel of white, where distance growth takes seven.
-    assert cells["A"]["left"] == 49
+    assert cells["A"]["left"] == 49 and cells["A"]["right"] == 77
     assert cells["A"]["cytoplasm"] == 665  # cells.csv: 11 white pixels more than at 469
     # B reaches x 311 after 6 px, so the line would cost it 12.07 too; C is 7 px from x 314
-    assert cells["B"]["right"] == 312 and cells["C"]["left"] == 314
+    assert cells["B"]["left"] == 284 and cells["B"]["right"] == 312
+    assert cells["C"]["left"] == 314 and cells["C"]["right"] == 343
     assert cells["B"]["cytoplasm"] == 679 and cells["C"]["cytoplasm"] == 702  # as at 469
 
 
-def test_propagation_keeps_a_dark_nucleus_at_its_outline(example, tmp_path):
-    """Leaving a nucleus is charged like entering a gap. A blue nucleus is 0.92 in hematoxylin,
-    0.87 above the tissue, so from a weight of 12 / 0.87 = 14 on no path leaves it, far below
-    the 117 of the rule: no weight lets this cell grow and also stops it at the white."""
-    slide = _gap_picture(tmp_path / "blue.png", (70, 40, 120))
-    assert _gap_cells(example, slide, tmp_path)["A"]["cytoplasm"] == 816  # distance: as the brown one
+@pytest.mark.parametrize("weight, left, areas", [
+    (_RULE_WEIGHT, 49, [631, 646, 669]), (_STOP_WEIGHT, 50, [621, 646, 669])])
+def test_blue_nuclei_grow_like_brown_ones(example, tmp_path, weight, left, areas):
+    """A blue nucleus is 0.92 in hematoxylin, 0.87 above the tissue, but the step out of it costs
+    only its length: the boxes are those of the brown nuclei at the same weight.
+
+    The areas (cells.csv) are 33 or 34 px smaller. The nuclei stage leaves out a one-pixel rim
+    of each disc, still blue, and a step from the rim to the tissue is charged (102 at 117), so
+    the paths go out only where the detected nucleus touches the tissue at a corner."""
+    cells = _gap_cells(example, _gap_picture(tmp_path / "blue.png", (70, 40, 120)), tmp_path,
+                       *_propagation(weight))
+    assert [cell["nucleus"] for cell in cells.values()] == [93, 93, 93]
+    assert cells["A"]["left"] == left and cells["A"]["right"] == 77
+    assert cells["B"]["left"] == 284 and cells["B"]["right"] == 312
+    assert cells["C"]["left"] == 314 and cells["C"]["right"] == 343
+    assert [cell["cytoplasm"] for cell in cells.values()] == areas
+
+
+def test_propagation_keeps_a_soft_edged_blue_nucleus_near_its_outline(example, tmp_path):
+    """The same slide blurred by 1 px: the stain fades out over the pixels around the detected
+    nucleus, no corner of it touches plain tissue, and that fall is charged. At the rule's weight
+    the cell keeps 60 px of cytoplasm of the 816 distance growth gives it (cells.csv)."""
+    slide = _gap_picture(tmp_path / "soft.png", (70, 40, 120), blur=1)
+    assert _gap_cells(example, slide, tmp_path)["A"]["cytoplasm"] == 816
     cells = _gap_cells(example, slide, tmp_path, *_propagation(_RULE_WEIGHT))
-    assert cells["A"]["left"] == 54 and cells["A"]["right"] == 67  # the drawn disc, x 54..66
+    assert cells["A"]["left"] == 53 and cells["A"]["right"] == 68  # the drawn disc is x 54..66
     for cell in cells.values():
-        # the 36 pixels of the disc's rim that the nuclei stage left out, all of them blue
-        assert cell["nucleus"] == 93 and cell["cytoplasm"] == 36
-        assert cell["hematoxylin"] == pytest.approx(0.9246, abs=1e-4)
+        assert cell["nucleus"] == 93 and cell["cytoplasm"] == 60
+        assert cell["hematoxylin"] > 0.3  # 0.365: mostly the nucleus's own fading stain
 
 
 def test_mode_change_reruns_the_cells_stage(example, gap_slide, tmp_path, capsys):

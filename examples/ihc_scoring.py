@@ -195,13 +195,15 @@ def build_parser():
                              "with a sufficient weight, about radius in pixels / (2 x contrast), "
                              "the border between two neighbours falls on it, and with one well "
                              "above that a cell stops at unstained tissue; too high a weight "
-                             "keeps the cell on its nucleus wherever the plane varies (default "
-                             "%(default)s; propagation needs --cell-intensity-weight)")
+                             "keeps the cell on its nucleus wherever the plane varies around "
+                             "it, the nucleus's own soft edge included (default %(default)s; "
+                             "propagation needs --cell-intensity-weight)")
     parser.add_argument("--cell-intensity-weight", type=_weight,
                         help="propagation only: pixels per unit of hematoxylin optical density; "
                              "about radius in pixels / (2 x contrast), contrast in optical "
                              "density; higher makes a pale line costlier to cross, too high "
-                             "keeps the cell on its nucleus wherever the plane varies")
+                             "keeps the cell on its nucleus wherever the plane varies around "
+                             "it, the nucleus's own soft edge included")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
