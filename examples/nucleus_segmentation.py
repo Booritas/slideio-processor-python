@@ -94,8 +94,9 @@ Two options decide how many seeds a clump of touching nuclei gets, in either mod
 either --seeds:
 
   --blur-sigma-px       the smoothing before the threshold and the watershed (default 1 pixel).
-                        Raise it when one nucleus is cut in two. It reaches the mask, seeds
-                        and nuclei stages, not the refinement stage of --refine.
+                        Raise it when one nucleus is cut in two; more blur can remove small
+                        or pale-rimmed nuclei. It reaches the mask, seeds and nuclei
+                        stages, not the refinement stage of --refine.
   --marker-distance-um  two peaks at or below this distance are one nucleus (default 0.6
                         times the nucleus radius, rounded down to whole pixels). Raise
                         it a little when one nucleus gives two objects; lower it when
@@ -896,7 +897,8 @@ def build_parser():
     parser.add_argument("--blur-sigma-px", type=_positive_float("--blur-sigma-px"), default=BLUR_SIGMA,
                         help="sigma of the smoothing before the threshold and the watershed, in "
                              "pixels (default %(default)s); raise it when one nucleus is cut in "
-                             "two; reaches the mask, seeds and nuclei stages, not the "
+                             "two; more blur can remove small or pale-rimmed nuclei; "
+                             "reaches the mask, seeds and nuclei stages, not the "
                              "refinement stage of --refine")
     parser.add_argument("--marker-distance-um", type=_positive_float("--marker-distance-um"),
                         help="two peaks at or below this distance are one nucleus (default "

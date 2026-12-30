@@ -543,8 +543,11 @@ always: on eight two-lobed nuclei with blob seeding, sigma 3 and 4 raised the co
 It moves the outlines too: on the first slide below, a pair's area falls from 719 px at sigma 1
 to 615 px at sigma 3. Small or pale-rimmed nuclei can shrink until the opening removes them: of
 eight nuclei 13 px wide with a small dark centre and a pale rim, sigma 1 found all and sigma 2
-none. The option reaches the `nuclei_mask`, `nuclei_seeds` and `nuclei` stages (`nuclei_raw`
-with `--refine`). It does not reach the refinement stage, whose blur stays at 1.
+none. The blur also moves an estimated cut-off, since the histogram methods count the blurred
+values ([section 5.1](#51-details-per-method)); every figure here uses a fixed threshold of 0.3,
+and the default threshold was not measured. The option reaches the `nuclei_mask`,
+`nuclei_seeds` and `nuclei` stages (`nuclei_raw` with `--refine`). It does not reach the
+refinement stage, whose blur stays at 1.
 
 **`--marker-distance-um`** (default 0.6 r, with r as in
 [section 6.1](#61-derived-pixel-parameters)) is the distance at or below which two peaks are
@@ -557,9 +560,9 @@ down, with a minimum of 1: 0.6 µm at 0.25 µm per pixel is 2 px. It also sets t
 - With `--seeds blob`, the distance within which `segment.local_maxima` keeps only the stronger
   of two seeds, and with it the halo of the `nuclei_seeds` stage.
 
-**Measured.** These are synthetic, noise-free slides; no real slide was measured. All are at
-0.25 µm per pixel with `--hematoxylin-threshold 0.3`. The tables give the number of objects. No
-run in them dropped a pixel.
+**Measured.** These are synthetic, noise-free slides; no real slide was measured. They are
+all brightfield, at 0.25 µm per pixel with `--hematoxylin-threshold 0.3`; no fluorescence slide
+was run. The tables give the number of objects. No run in them dropped a pixel.
 
 Slide 1 has 8 separate nuclei and 4 touching pairs without a neck, 16 nuclei in all
 (`--nucleus-diameter-um 5`, r = 10 px, default distance 6 px):
@@ -580,7 +583,8 @@ Slide 1 has 8 separate nuclei and 4 touching pairs without a neck, 16 nuclei in 
 
 Slide 2 has 8 separate discs and 4 lines of three overlapping discs, 20 discs in all, each 6 µm
 (24 px) wide. The table is for `--nucleus-diameter-um 9`, too large for them (r = 18 px, default
-distance 10 px). At the right diameter, 6, distance seeding finds all 20 with no other option:
+distance 10 px). At the right diameter, 6, distance seeding finds all 20 with no other option;
+blob seeding still finds 12:
 
 | `--seeds` | Blur sigma | 1.8 µm (7 px) | 2.7 µm (10 px, default) | 3.6 µm (14 px) | 4.5 µm (18 px) |
 |---|---|---|---|---|---|
@@ -608,8 +612,9 @@ Slide 3 has 16 separate flat discs 8 µm wide. With `--seeds blob` and the defau
 2. If one nucleus is cut in two, raise the blur one step, for example from 1 to 2. More
    blur can shrink small or pale-rimmed nuclei until the opening removes them.
 3. If one nucleus still gives two objects, raise the distance a little. This also widens the
-   opening, so nuclei narrower than about twice the distance are removed. Stop when the total
-   count drops sharply: the opening is then removing nuclei.
+   opening, so nuclei narrower than about twice the distance are removed. After each change,
+   check on the overlay that no nucleus has disappeared, and go back if one has. The count alone
+   does not tell: joining a cut nucleus lowers it too.
 4. If touching nuclei stay one object although the mask has a neck between them, check
    `--nucleus-diameter-um` first, then lower the distance. On slide 2 at the given 9 µm, with
    distance seeding, 1.8 µm instead of 2.7 restores the 20 discs that the right diameter gives
@@ -624,8 +629,8 @@ wide with centres 16 px apart (`--nucleus-diameter-um 5`): sigma 2 to 4 left eve
 two, and only sigma 6 joined them. No distance joined them: there were 16 objects up to 2.5 µm
 and none at 3 µm, where the opening had removed them all.
 
-Distances from 1 px up split no single nucleus on slides 1 to 3 with distance seeding; the grid
-went no lower than 0.4 r.
+The tables above go no lower than 0.4 r; separate runs down to 1 px split no single nucleus on
+slides 1 to 3 with distance seeding.
 
 **Limits.** Both options must be greater than 0. The script sets no upper limit, but the library
 refuses extreme values and names its own parameters, not the options:
@@ -693,12 +698,12 @@ may refuse the run as above the memory ceiling.
 | `no tissue found` | Wrong `--mode` (grey or unsaturated brightfield reads as no tissue), or an unusual background | Check `--mode`; restrict with `--roi`, which still needs tissue inside it |
 | Far fewer nuclei than expected (brightfield) | Threshold too low: nuclei merge with stroma into large areas, which are then removed | Raise the threshold or change method (`percentile`, `multi-otsu`, or `fixed` around 0.6–1.0). Check `--max-nucleus-size-um` against the largest nuclei. |
 | Faint nuclei missed | Threshold too high | `otsu`, a lower `--threshold-percentile`, `--threshold-cut 1`, or a lower fixed value |
-| Small nuclei missed | `--nucleus-diameter-um` too large, so the opening removes them | Lower it (lymphocytes are about 5–7 µm; 3 µm is permissive) |
+| Small nuclei missed | `--nucleus-diameter-um` too large, so the opening removes them | Lower it, and `--marker-distance-um`, if given (lymphocytes are about 5–7 µm; 3 µm is permissive) |
 | Large nuclei split into pieces | Marker distance too small for them | Raise `--nucleus-diameter-um` (for example 4) |
 | Nuclei over-split with `--seeds blob` | `--nucleus-diameter-um` below the typical nucleus, so the blob scales are too small | Raise it to the typical nucleus diameter. `--seed-floor` does not help for large flat nuclei; it can remove extra seeds on weak texture. |
 | Nuclei missing with `--seeds blob`, `pixels dropped` printed | No seed reaches them. Usually their blob response is not above `--seed-floor`. With `--keep-large-areas`, parts of a large area farther than the marker spacing from every seed are dropped too. At the edge of `--roi` or of the tissue, the seed may lie outside; a touching group can also go missing there with nothing printed. | Lower `--seed-floor` if it is above 0; drop `--keep-large-areas`; at an edge, give a wider `--roi` ([section 6.4](#64-blob-seeding---seeds-blob)) |
 | Touching pairs that `--seeds blob` does not split | No clear intensity dip between the two nuclei | `--seeds distance`, or `--refine` (brightfield), with a lower `--clump-area-factor` if the pair is below 1.8 times the median area |
-| One nucleus comes out as two | Two peaks in one nucleus | Raise `--blur-sigma-px` one step, for example to 2; if it still gives two, raise `--marker-distance-um` a little ([section 6.5](#65-declumping---blur-sigma-px---marker-distance-um)) |
+| One nucleus comes out as two | Two peaks in one nucleus | Raise `--blur-sigma-px` one step, for example to 2 (more blur can remove small or pale-rimmed nuclei); if it still gives two, raise `--marker-distance-um` a little ([section 6.5](#65-declumping---blur-sigma-px---marker-distance-um)) |
 | Narrow nuclei vanished after raising `--marker-distance-um` | The distance also widens the opening, which removes nuclei narrower than about twice the distance | Lower it again |
 | Large nuclei missing (brightfield) | Wider than `--max-nucleus-size-um`, so removed | Raise it (for example 20–25 for tumour nuclei) |
 | The run fails at `segment.watershed` | `--keep-large-areas` with a large stained area, with distance seeding | Drop `--keep-large-areas` |
