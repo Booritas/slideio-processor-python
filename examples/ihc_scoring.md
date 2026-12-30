@@ -58,7 +58,7 @@ tissue            the tissue regions; the scores are stored on them
 |---|---|
 | `tissue` | `segment.tissue_detect` at the first level that is at least 32x downsampled, as in `nucleus_segmentation.py` |
 | `nuclei` | The H&E chain of [nucleus_segmentation.py](nucleus_segmentation.md#3-what-the-script-does) at full resolution inside the tissue, with two changes (below) |
-| `cells` | `pixel.stain_deconvolution`, then `segment.expand_cells`, which grows each nucleus by `--cell-radius-um` and measures its compartments |
+| `cells` | `pixel.stain_deconvolution`, then `segment.expand_cells`, which grows each nucleus by `--cell-radius-um`, by distance or, with `--cell-growth propagation`, along the cheapest path over the hematoxylin plane ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)), and measures its compartments |
 | `classify` | `object.threshold_classes`: each cell is `negative`, `weak`, `moderate` or `strong` by the mean DAB of its `--compartment` |
 | `score` | `object.score`: cells, positive cells, positivity, H-score and Allred score of each tissue region |
 
@@ -82,6 +82,96 @@ up to `--cell-radius-um` around it, and records the mean DAB of the nucleus, the
 the whole **cell**. `--compartment` picks the one that is graded: `nucleus` for a nuclear marker
 such as Ki-67, `cytoplasm` or `cell` for others. The cell is an approximation grown from the
 nucleus, not a segmentation of the cell body.
+
+### 3.4 Growth mode (`--cell-growth`, `--cell-intensity-weight`)
+
+`--cell-growth` decides how a nucleus becomes a cell:
+
+- **`distance`** (default) gives each pixel within `--cell-radius-um` to the nearest nucleus,
+  whatever the tissue looks like there. A cell can reach into bare glass, and two neighbours
+  meet halfway between their nuclei.
+- **`propagation`** gives each pixel to the nucleus with the cheapest path to it. A step costs its
+  length, and more where the hematoxylin optical density changes. A path that costs more than the
+  radius is not taken, so a cell never reaches further than `--cell-radius-um`.
+
+```
+python examples/ihc_scoring.py slide.svs --workspace ws --out out \
+    --roi 2200,4500,1000,1000 --cell-growth propagation --cell-intensity-weight 120
+```
+
+The 120 only shows the syntax; the weight has no default and must be given.
+
+**What the path reads.** Only the hematoxylin plane, not the DAB. With enough weight, unstained
+gaps, lumina and the tissue edge stop a cell, and the border between two nuclei falls on the
+palest line between them. The counterstain is faint outside the nuclei, so the weights are large.
+
+**`--cell-intensity-weight`** is in pixels per unit of hematoxylin optical density: how many
+pixels of path a change of 1 costs. Start from
+
+    w ≈ R / (2 · contrast)
+
+with R the radius in pixels (`--cell-radius-um` divided by the pixel size) and contrast the
+hematoxylin optical density of the cytoplasm minus that of the gap. For a gap of bare glass the
+contrast is the cytoplasm's own value.
+
+- This weight puts the border between two neighbours on the gap. It does not stop every cell at
+  the tissue edge: a nucleus close to the edge can still grow a little beyond it. From
+  R / contrast on, crossing into the gap costs more than the whole radius.
+- Where a nucleus touches a gap, the step into it is free of the extra cost. Use up to twice the
+  rule's weight, R / contrast, there.
+- The weight is not the way to make cells smaller. How far a cell reaches in even tissue is
+  set by `--cell-radius-um`.
+- A very large weight makes any change in the cytoplasm cost more than the radius. The cell then
+  stays on its nucleus, and `--compartment cytoplasm` has little to read.
+
+**Dark nuclei.** The step out of a detected nucleus costs only its length, so the stain inside the
+outline does not hold the cell back. Stain just outside the outline does. Where a nucleus fades
+out over a few pixels, or the detected outline is smaller than the nucleus, the path pays for
+that fall. A dark blue nucleus with a soft edge can therefore keep its cell close to its outline
+at the rule's weight. The few cytoplasm pixels left are then mostly the nucleus's own edge.
+Negative nuclei are the blue ones, so this can affect them more than the positive ones.
+
+**Measured.** These are synthetic, noise-free slides; no real slide was measured. The pixel size
+is 1 µm, the radius 12 px and the tissue's hematoxylin optical density 0.051, on glass at 0. The
+rule gives 12 / (2 · 0.051) ≈ 117. Nucleus A lies 5 px from the left edge of the tissue, which
+starts at x = 50. Nuclei B and C lie either side of a white line at x = 312 and 313.
+
+On the first slide the nuclei are brown, with the hematoxylin of the tissue around them:
+
+| `--cell-growth` | Weight | A's left edge (x) | A's `cytoplasm.area` | White line |
+|---|---|---|---|---|
+| `distance` | — | 43 | 816 | all B's |
+| `propagation` | 117 | 49 | 665 | neither cell's |
+| `propagation` | 469 | 50 | 654 | neither cell's |
+| `propagation` | 1000 | 50 | 654 | neither cell's |
+
+- By distance, A takes 7 px of glass. At the rule's weight it takes 1, and at 469 none.
+- The border between B and C is on the line from the rule's weight on.
+
+The second slide has the same geometry with blue nuclei, hematoxylin 0.92. The third is the second
+blurred by 1 px, so that the nuclei have a soft edge:
+
+| `--cell-growth` | Weight | A's `cytoplasm.area`, sharp edge | A's `cytoplasm.area`, soft edge |
+|---|---|---|---|
+| `distance` | — | 816 | 816 |
+| `propagation` | 14 | 726 | 624 |
+| `propagation` | 117 | 631 | 60 |
+| `propagation` | 469 | 621 | 52 |
+
+- With a sharp edge the blue cells have the same bounding boxes as the brown ones at 117 and 469.
+- With a soft edge A is almost only its nucleus at 117. At 14 it still grows, but that weight is
+  too low for the white line: B's cell reaches across it.
+
+**How to choose.** Compare settings on `cells.geojson` over the same region of the slide.
+
+1. Keep `distance` unless cells visibly reach into glass or across gaps.
+2. Read the cytoplasm's hematoxylin from `cytoplasm.plane.0.mean` in `cells.csv` of a distance run.
+   It is a rough value: the ring can hold glass and the edge of the nucleus.
+3. Run `propagation` with the weight of the rule.
+4. If cells still enter the gaps, raise the weight, up to about twice.
+5. Compare `cytoplasm.area` with the distance run, for negative and positive cells separately. If
+   the negative cells have lost most of theirs, lower the weight. If no weight does both, use
+   `distance`.
 
 ## 4. Output
 
@@ -171,7 +261,7 @@ the stages that depend on it.
 |---|---|
 | `--cutoffs`, `--compartment` | `classify`, `score` |
 | `--prefix` | `score` |
-| `--cell-radius-um` | `cells`, `classify`, `score` |
+| `--cell-radius-um`, `--cell-growth`, `--cell-intensity-weight` | `cells`, `classify`, `score` |
 | a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
 
@@ -186,6 +276,8 @@ Use a separate workspace for each slide and scene.
 | Pale negative nuclei missed | Threshold too high, often because dark DAB nuclei raise it | A lower `--hematoxylin-threshold`, or `--threshold-method percentile` |
 | Stroma or cytoplasm counted as nuclei | Threshold too low, or DAB outside the nuclei | A higher `--hematoxylin-threshold` |
 | Large nuclei missing | Nuclei wider than 15 um are removed by the chain | No option here; see `--max-nucleus-size-um` of `nucleus_segmentation.py` |
+| A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight) |
+| Cells barely larger than their nuclei in propagation mode | Weight too large for the tissue, or for the soft edge of dark nuclei | A lower `--cell-intensity-weight`, or `--cell-growth distance` |
 | Positivity differs from a reader's | Cut-offs not calibrated, or the wrong compartment | [Section 5](#5-choosing-the-cut-offs) |
 | `IHC scoring needs an RGB scene` | Grey or multichannel scene | Pick the brightfield scene with `--scene` |
 | `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |
@@ -204,7 +296,9 @@ Use a separate workspace for each slide and scene.
 | `--slide-id` | empty | Id written in the exports; not patient-identifying |
 | `--cutoffs a,b,c` | 0.15,0.4,0.7 | DAB optical-density cut-offs ([section 5](#5-choosing-the-cut-offs)) |
 | `--compartment` | `nucleus` | `nucleus`, `cytoplasm` or `cell`: where the DAB is read |
-| `--cell-radius-um` | 3.0 | How far a cell reaches beyond its nucleus |
+| `--cell-radius-um` | 3.0 | How far a cell reaches beyond its nucleus; the upper limit with `--cell-growth propagation` |
+| `--cell-growth` | `distance` | `distance` or `propagation`: how a cell grows from its nucleus ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)) |
+| `--cell-intensity-weight` | required with `propagation` | Cost of a change in hematoxylin, in pixels per unit of optical density; at least 0; refused with `distance` |
 | `--prefix` | `ki67` | Prefix of the score columns |
 | `--threshold-method` | `multi-otsu` | How the nucleus threshold is set; the methods are those of [nucleus_segmentation.py](nucleus_segmentation.md#5-choosing-the-threshold) |
 | `--hematoxylin-threshold` | — | Fixed nucleus cut-off; here in the optical density of hematoxylin **plus DAB** |
