@@ -97,9 +97,10 @@ either --seeds:
                         Raise it when one nucleus is cut in two. It reaches the mask, seeds
                         and nuclei stages, not the refinement stage of --refine.
   --marker-distance-um  two peaks closer than this are one nucleus (default 0.6 times the
-                        nucleus radius, rounded down to whole pixels). Raise it when peaks a
-                        nucleus apart give two objects. It also widens the opening, which
-                        then removes wider objects from the mask.
+                        nucleus radius, rounded down to whole pixels). Raise it a
+                        little when one nucleus gives two objects. It also widens the
+                        opening, which removes nuclei narrower than about twice this
+                        distance: at d pixels, those less than 2 (d + 1) + 1 pixels wide.
 
 --mode picks brightfield or fluorescence, by default from the channel count as in
 tissue_detection.py: 3 channels are brightfield, any other count fluorescence (a 3-channel
@@ -860,9 +861,10 @@ def build_parser():
                              "scene's pixel units")
     parser.add_argument("--nucleus-diameter-um", type=float, default=3.0,
                         help="diameter of the smaller nuclei to find; sets the opening, which "
-                             "removes narrower objects, and how close two seeds may be; with "
-                             "--seeds blob give the typical diameter, which also sets the "
-                             "blob scales (default %(default)s um)")
+                             "removes narrower objects, and how close two seeds may be, "
+                             "unless --marker-distance-um is given; with --seeds blob give "
+                             "the typical diameter, which also sets the blob scales "
+                             "(default %(default)s um)")
     parser.add_argument("--max-nucleus-size-um", type=float, default=15.0,
                         help="largest width or height of a nucleus; a larger stained area is "
                              "removed in brightfield mode; fluorescence mode keeps clumps up to "
@@ -896,8 +898,9 @@ def build_parser():
                              "refinement stage of --refine")
     parser.add_argument("--marker-distance-um", type=_positive_float("--marker-distance-um"),
                         help="two peaks closer than this are one nucleus (default 0.6 x the "
-                             "nucleus radius); raise it when peaks a nucleus apart give two "
-                             "objects; also widens the opening")
+                             "nucleus radius); raise it a little when one nucleus gives two "
+                             "objects; it also widens the opening, which removes nuclei "
+                             "narrower than about twice this distance")
     parser.add_argument("--refine", action="store_true",
                         help="brightfield only: refine the watershed's nuclei with "
                              "segment.refine_objects, splitting clumps of touching nuclei")

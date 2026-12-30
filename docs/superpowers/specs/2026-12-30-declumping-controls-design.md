@@ -41,8 +41,9 @@ and closes row 1.3 as covered by existing controls.
 - Manual: a new "Declumping" subsection under the seeding section: what each control does to
   the split count, the measured table (below), the coupling with the opening radius, and how
   to choose (start from the defaults; raise the blur one step when a nucleus is cut in two;
-  raise the distance when peaks are a nucleus apart; neither helps a pair with no dip, which
-  is `--seeds blob`'s or `--refine`'s case).
+  raise the distance a little when one nucleus still gives two objects, knowing it also
+  widens the opening, which removes nuclei narrower than about twice the distance; neither
+  helps a pair with no dip, which is `--seeds blob`'s or `--refine`'s case).
 - Tests: defaults unchanged (both modes' definitions equal to today's); each option changes
   the matching parameters in the definitions (watershed, local_maxima, opening radius,
   halos); refusals (0 and negative, non-finite); end to end on `touching_slide`: one value

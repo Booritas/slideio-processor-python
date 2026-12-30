@@ -783,16 +783,17 @@ def test_blur_sigma_option_reaches_every_halo(example, parse):
         example.MASK: 83 + 5, example.SEEDS: 19 + 5, example.NUCLEI: 244 + 5}
 
 
-def test_marker_distance_option_reaches_both_seed_modes(example, parse):
+@pytest.mark.parametrize("mode, channel", [("brightfield", None), ("fluorescence", 2)])
+def test_marker_distance_option_reaches_both_seed_modes(example, parse, mode, channel):
     args = parse("--marker-distance-um", "1.5", "--seeds", "blob")
     for seeds in ("distance", "blob"):
-        nuclei = example.nuclei_stage(None, 0.25, args, "brightfield", None, _FIXED, seeds=seeds)
+        nuclei = example.nuclei_stage(None, 0.25, args, mode, channel, _FIXED, seeds=seeds)
         assert dict(nuclei.pipeline.operations)["segment.watershed"]["minimumMarkerDistancePx"] == 6
-    mask = dict(example.mask_stage(None, 0.25, args, "brightfield", None, _FIXED).pipeline.operations)
+    mask = dict(example.mask_stage(None, 0.25, args, mode, channel, _FIXED).pipeline.operations)
     assert mask["pixel.morph_open"]["elementWidth"] == mask["pixel.morph_open"]["elementHeight"] == 15
-    seeds = dict(example.seeds_stage(None, 0.25, args, "brightfield", None).pipeline.operations)
+    seeds = dict(example.seeds_stage(None, 0.25, args, mode, channel).pipeline.operations)
     assert seeds["segment.local_maxima"]["minimumDistancePx"] == 6
-    q = example.seed_parameters(0.25, args, "brightfield")
+    q = example.seed_parameters(0.25, args, mode)
     assert q["minimum_distance"] == 6 and q["halo"] == 3 + 13 + 6
     # The refinement stage keeps its own distance.
     assert (example.refine_parameters(0.25, args, 100.0)["marker_distance"]
