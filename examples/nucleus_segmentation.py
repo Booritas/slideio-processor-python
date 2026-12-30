@@ -94,7 +94,8 @@ Two options decide how many seeds a clump of touching nuclei gets, in either mod
 either --seeds:
 
   --blur-sigma-px       the smoothing before the threshold and the watershed (default 1 pixel).
-                        Raise it when one nucleus is cut in two.
+                        Raise it when one nucleus is cut in two. It reaches the mask, seeds
+                        and nuclei stages, not the refinement stage of --refine.
   --marker-distance-um  two peaks closer than this are one nucleus (default 0.6 times the
                         nucleus radius, rounded down to whole pixels). Raise it when peaks a
                         nucleus apart give two objects. It also widens the opening, which
@@ -281,7 +282,8 @@ def tissue_stage(level, mode, minimum_area_px):
 
 # Fluorescence: the widest clump of touching nuclei kept, in largest-nucleus sizes.
 CLUMP_FACTOR = 3
-# The default of --blur-sigma-px, the light smoothing before the threshold.
+# The default of --blur-sigma-px, the light smoothing before the threshold, and the fixed
+# smoothing of the refinement stage.
 BLUR_SIGMA = 1.0
 
 
@@ -665,7 +667,7 @@ def refine_stage(roi, pixel_um, args, median_area_px):
     spec = (PipelineSpec(analysis_level=0, roi=roi)
             # The action chain receives these planes: hematoxylin (flooded) and eosin.
             .add("pixel.stain_deconvolution")
-            .add("pixel.gaussian_blur", sigma=args.blur_sigma_px)
+            .add("pixel.gaussian_blur", sigma=BLUR_SIGMA)     # fixed: not --blur-sigma-px
             .add("segment.refine_objects", auxiliaryName="all", maximumObjectSizePx=q["object_size"],
                  oversizeObjects="Keep", minimumAreaPx=q["minimum_area"], measurements="Area,Perimeter",
                  actions=[clumps]))
@@ -889,7 +891,9 @@ def build_parser():
                              "seeds on weak texture (default 0)")
     parser.add_argument("--blur-sigma-px", type=_positive_float("--blur-sigma-px"), default=BLUR_SIGMA,
                         help="sigma of the smoothing before the threshold and the watershed, in "
-                             "pixels (default %(default)s); raise it when one nucleus is cut in two")
+                             "pixels (default %(default)s); raise it when one nucleus is cut in "
+                             "two; reaches the mask, seeds and nuclei stages, not the "
+                             "refinement stage of --refine")
     parser.add_argument("--marker-distance-um", type=_positive_float("--marker-distance-um"),
                         help="two peaks closer than this are one nucleus (default 0.6 x the "
                              "nucleus radius); raise it when peaks a nucleus apart give two "

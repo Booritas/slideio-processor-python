@@ -761,11 +761,15 @@ def test_blur_sigma_option_reaches_every_blur(example, parse, mode, channel):
               example.nuclei_stage(None, 0.25, args, mode, channel, _FIXED, seeds="blob"),
               example.mask_stage(None, 0.25, args, mode, channel, _FIXED),
               example.seeds_stage(None, 0.25, args, mode, channel)]
-    if mode == "brightfield":
-        stages.append(example.refine_stage(None, 0.25, args, 100.0))
     for stage in stages:
         blurs = [p for n, p in stage.pipeline.operations if n == "pixel.gaussian_blur"]
         assert blurs == [{"sigma": 2.5}]
+
+
+def test_blur_sigma_option_leaves_the_refinement_stage(example, parse):
+    args = parse("--blur-sigma-px", "2.5", "--refine")
+    refine = example.refine_stage(None, 0.25, args, 100.0)
+    assert dict(refine.pipeline.operations)["pixel.gaussian_blur"] == {"sigma": 1.0}
 
 
 def test_blur_sigma_option_reaches_every_halo(example, parse):
