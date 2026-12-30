@@ -1,6 +1,7 @@
 """The threshold choice of examples/nucleus_segmentation.py."""
 import importlib.util
 import json
+import math
 import os
 import re
 
@@ -323,6 +324,17 @@ def test_tile_keeps_the_grown_tile_within_the_context_budget(example):
     assert example.tile_size_px(795) + 2 * 795 <= example.MAX_CONTEXT_PX
     assert example.tile_size_px(795) == 458
     assert example.tile_size_px(10_000) == example.MIN_TILE_PX        # the library's check decides
+
+
+def test_tile_follows_a_wide_blur(example, parse):
+    """--blur-sigma-px 8 widens the 795 px halo of a 55 um largest nucleus by 24 - 3 px, and the
+    tile shrinks to keep the grown side within the budget."""
+    args = parse("--hematoxylin-threshold", "0.9", "--max-nucleus-size-um", "55", "--blur-sigma-px", "8")
+    threshold = example.resolve_threshold(args, "brightfield", "uint8")
+    halo = example.chain_halo_px(0.25, args, "brightfield", threshold)
+    assert halo == 795 + 21
+    assert example.tile_size_px(halo) == 458 - 2 * 21
+    assert example.tile_size_px(halo) + 2 * halo <= example.MAX_CONTEXT_PX
 
 
 def test_runs_with_a_wide_halo_on_a_large_tile(example, large_stained_slide, tmp_path):
@@ -709,6 +721,78 @@ def test_stage_halos_by_mode(example, parse):
         example.NUCLEI: example.chain_halo_px(0.25, distance, "brightfield", _FIXED)}
     refined = example.stage_halos(0.25, parse("--seeds", "blob", "--refine"), "brightfield", _FIXED)
     assert list(refined) == [example.MASK, example.SEEDS, example.RAW]
+
+
+# --- the declumping controls (design 2026-12-30-declumping-controls) ---
+
+def test_declumping_defaults(parse):
+    args = parse()
+    assert args.blur_sigma_px == 1.0 and args.marker_distance_um is None
+
+
+@pytest.mark.parametrize("option, value, message", [
+    ("--blur-sigma-px", "0", "--blur-sigma-px must be greater than 0"),
+    ("--blur-sigma-px", "-1", "--blur-sigma-px must be greater than 0"),
+    ("--blur-sigma-px", "nan", "must be a finite number"),
+    ("--marker-distance-um", "0", "--marker-distance-um must be greater than 0"),
+    ("--marker-distance-um", "inf", "must be a finite number"),
+    ("--marker-distance-um", "x", "not a number")])
+def test_declumping_option_ranges(parse, capsys, option, value, message):
+    with pytest.raises(SystemExit) as exc:
+        parse(option, value)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_marker_distance_option_sets_the_pixel_distance(example, parse):
+    # 0.25 um/px, diameter 3 um: r = 6, default int(0.6 * 6) = 3.
+    assert example.nuclei_parameters(0.25, parse(), "brightfield")["marker_distance"] == 3
+    p = example.nuclei_parameters(0.25, parse("--marker-distance-um", "1.5"), "brightfield")
+    assert p["marker_distance"] == 6 and p["opening_radius"] == 7
+    # Below one pixel it is one pixel.
+    p = example.nuclei_parameters(0.25, parse("--marker-distance-um", "0.1"), "brightfield")
+    assert p["marker_distance"] == 1
+
+
+@pytest.mark.parametrize("mode, channel", [("brightfield", None), ("fluorescence", 2)])
+def test_blur_sigma_option_reaches_every_blur(example, parse, mode, channel):
+    args = parse("--blur-sigma-px", "2.5")
+    stages = [example.nuclei_stage(None, 0.25, args, mode, channel, _FIXED),
+              example.nuclei_stage(None, 0.25, args, mode, channel, _FIXED, seeds="blob"),
+              example.mask_stage(None, 0.25, args, mode, channel, _FIXED),
+              example.seeds_stage(None, 0.25, args, mode, channel)]
+    if mode == "brightfield":
+        stages.append(example.refine_stage(None, 0.25, args, 100.0))
+    for stage in stages:
+        blurs = [p for n, p in stage.pipeline.operations if n == "pixel.gaussian_blur"]
+        assert blurs == [{"sigma": 2.5}]
+
+
+def test_blur_sigma_option_reaches_every_halo(example, parse):
+    # The blur's halo is ceil(3 sigma): 8 px at 2.5, 3 px at the default 1.
+    wide = ("--blur-sigma-px", "2.5")
+    assert (example.chain_halo_px(0.25, parse(*wide), "brightfield", _FIXED)
+            == example.chain_halo_px(0.25, parse(), "brightfield", _FIXED) + (8 - 3))
+    assert (example.seed_parameters(0.25, parse(*wide), "brightfield")["halo"]
+            == 8 + math.ceil(3 * 0.7 * 6) + 3)
+    assert example.stage_halos(0.25, parse("--seeds", "blob", *wide), "brightfield", _FIXED) == {
+        example.MASK: 83 + 5, example.SEEDS: 19 + 5, example.NUCLEI: 244 + 5}
+
+
+def test_marker_distance_option_reaches_both_seed_modes(example, parse):
+    args = parse("--marker-distance-um", "1.5", "--seeds", "blob")
+    for seeds in ("distance", "blob"):
+        nuclei = example.nuclei_stage(None, 0.25, args, "brightfield", None, _FIXED, seeds=seeds)
+        assert dict(nuclei.pipeline.operations)["segment.watershed"]["minimumMarkerDistancePx"] == 6
+    mask = dict(example.mask_stage(None, 0.25, args, "brightfield", None, _FIXED).pipeline.operations)
+    assert mask["pixel.morph_open"]["elementWidth"] == mask["pixel.morph_open"]["elementHeight"] == 15
+    seeds = dict(example.seeds_stage(None, 0.25, args, "brightfield", None).pipeline.operations)
+    assert seeds["segment.local_maxima"]["minimumDistancePx"] == 6
+    q = example.seed_parameters(0.25, args, "brightfield")
+    assert q["minimum_distance"] == 6 and q["halo"] == 3 + 13 + 6
+    # The refinement stage keeps its own distance.
+    assert (example.refine_parameters(0.25, args, 100.0)["marker_distance"]
+            == example.refine_parameters(0.25, parse(), 100.0)["marker_distance"])
 
 
 def test_tile_follows_the_widest_halo(example, large_stained_slide, tmp_path, capsys):

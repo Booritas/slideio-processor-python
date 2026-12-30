@@ -90,6 +90,16 @@ times --max-nucleus-size-um: a clump up to that wide is split at its peaks, and 
 larger bright area (a fold, a long strand) is removed. A smaller non-nucleus object, a short
 strand along the tissue edge for one, is kept and segmented as an object.
 
+Two options decide how many seeds a clump of touching nuclei gets, in either mode and with
+either --seeds:
+
+  --blur-sigma-px       the smoothing before the threshold and the watershed (default 1 pixel).
+                        Raise it when one nucleus is cut in two.
+  --marker-distance-um  two peaks closer than this are one nucleus (default 0.6 times the
+                        nucleus radius, rounded down to whole pixels). Raise it when peaks a
+                        nucleus apart give two objects. It also widens the opening, which
+                        then removes wider objects from the mask.
+
 --mode picks brightfield or fluorescence, by default from the channel count as in
 tissue_detection.py: 3 channels are brightfield, any other count fluorescence (a 3-channel
 fluorescence slide needs --mode fluorescence). In fluorescence mode the nuclei come from one
@@ -271,7 +281,7 @@ def tissue_stage(level, mode, minimum_area_px):
 
 # Fluorescence: the widest clump of touching nuclei kept, in largest-nucleus sizes.
 CLUMP_FACTOR = 3
-# The light smoothing before the threshold.
+# The default of --blur-sigma-px, the light smoothing before the threshold.
 BLUR_SIGMA = 1.0
 
 
@@ -285,7 +295,10 @@ def nuclei_parameters(pixel_um, args, mode="brightfield"):
     # has no peak per nucleus, and one marker could not reach all of it.
     spacing = largest * CLUMP_FACTOR if mode == "fluorescence" else largest
     # Two peaks closer than this are one nucleus.
-    marker_distance = max(1, int(0.6 * radius))
+    if args.marker_distance_um is not None:
+        marker_distance = max(1, int(args.marker_distance_um / pixel_um))
+    else:
+        marker_distance = max(1, int(0.6 * radius))
     # A peak below this is a ragged edge or a thin bridge, not a nucleus.
     marker_floor = 0.3 * radius
     return {
@@ -457,7 +470,7 @@ def seed_parameters(pixel_um, args, mode):
         "minimum_distance": p["marker_distance"],
         "minimum_value": args.seed_floor or 0.0,
         # gaussian_blur, blob_response (its widest kernel) and local_maxima (minimumDistancePx).
-        "halo": math.ceil(3 * BLUR_SIGMA) + math.ceil(3 * sigma_max) + p["marker_distance"],
+        "halo": math.ceil(3 * args.blur_sigma_px) + math.ceil(3 * sigma_max) + p["marker_distance"],
     }
 
 
@@ -466,7 +479,7 @@ def mask_halo_px(pixel_um, args, mode, threshold):
     that ends it, segment.connected_components, has none."""
     p = nuclei_parameters(pixel_um, args, mode)
     operation, parameters = threshold
-    halo = math.ceil(3 * BLUR_SIGMA)                      # gaussian_blur: kernel 2 * ceil(3 sigma) + 1
+    halo = math.ceil(3 * args.blur_sigma_px)              # gaussian_blur: kernel 2 * ceil(3 sigma) + 1
     if operation == "pixel.threshold_adaptive":
         halo += parameters["blockSize"] // 2            # the others see one pixel at a time
     halo += p["hole_size"]                                # fill_holes: maximumHoleSizePx
@@ -490,7 +503,7 @@ def chain_halo_px(pixel_um, args, mode, threshold):
 def blob_nuclei_halo_px(pixel_um, args, mode):
     """The halo of the nuclei stage with --seeds blob: gaussian_blur and watershed, whose halo
     is 4 * maximumMarkerSpacingPx + 1 with unreachedForeground Drop; pixel.math has none."""
-    return math.ceil(3 * BLUR_SIGMA) + 4 * nuclei_parameters(pixel_um, args, mode)["spacing"] + 1
+    return math.ceil(3 * args.blur_sigma_px) + 4 * nuclei_parameters(pixel_um, args, mode)["spacing"] + 1
 
 
 def stage_halos(pixel_um, args, mode, threshold):
@@ -555,16 +568,17 @@ def refine_halo_px(pixel_um, args):
     return q["object_size"] + q["distance"] + 4 * q["spacing"] + 1
 
 
-def chain_head(roi, mode, channel):
-    """The start of every full-resolution chain: the smoothed nuclear stain on plane 0."""
+def chain_head(roi, mode, channel, sigma):
+    """The start of every full-resolution chain: the nuclear stain on plane 0, smoothed by
+    sigma pixels (--blur-sigma-px)."""
     if mode == "fluorescence":
         return (PipelineSpec(channels=[channel], analysis_level=0, roi=roi)
-                .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
+                .add("pixel.gaussian_blur", sigma=sigma))
     return (PipelineSpec(analysis_level=0, roi=roi)
             # Two planes, hematoxylin then eosin; the chain carries both, and watershed
             # floods plane 0, the hematoxylin.
             .add("pixel.stain_deconvolution")
-            .add("pixel.gaussian_blur", sigma=BLUR_SIGMA))
+            .add("pixel.gaussian_blur", sigma=sigma))
 
 
 def mask_chain(roi, pixel_um, args, mode, channel, threshold):
@@ -572,7 +586,7 @@ def mask_chain(roi, pixel_um, args, mode, channel, threshold):
     p = nuclei_parameters(pixel_um, args, mode)
     side = 2 * p["opening_radius"] + 1
     operation, parameters = threshold
-    spec = (chain_head(roi, mode, channel)
+    spec = (chain_head(roi, mode, channel, args.blur_sigma_px)
             .add(operation, **parameters)
             .add("pixel.fill_holes", maximumHoleSizePx=p["hole_size"])
             .add("pixel.morph_open", shape="Ellipse", elementWidth=side, elementHeight=side,
@@ -600,7 +614,7 @@ def seeds_stage(roi, pixel_um, args, mode, channel):
     above --seed-floor. The nuclear stain is bright at the nuclei in both modes: hematoxylin
     as optical density, a fluorescence channel as it is."""
     q = seed_parameters(pixel_um, args, mode)
-    spec = (chain_head(roi, mode, channel)
+    spec = (chain_head(roi, mode, channel, args.blur_sigma_px)
             .add("pixel.blob_response", sigmaMinPx=q["sigma_min"], sigmaMaxPx=q["sigma_max"],
                  scales=q["scales"], polarity="Bright")
             .add("segment.local_maxima", minimumDistancePx=q["minimum_distance"],
@@ -618,7 +632,7 @@ def nuclei_stage(roi, pixel_um, args, mode, channel=None, threshold=None, *, lay
     if seeds == "blob":
         rasters = {"mask": (MASK, LayerRasterContent.MEMBERSHIP),
                    "seeds": (SEEDS, LayerRasterContent.OBJECT_ANCHOR)}
-        spec = (chain_head(roi, mode, channel)
+        spec = (chain_head(roi, mode, channel, args.blur_sigma_px)
                 # The stain inside the mask, 0 outside it, which watershed takes as background.
                 .add("pixel.math", operation="Multiply", operand="Auxiliary",
                      auxiliaryName="mask", outputType="Float32"))
@@ -651,7 +665,7 @@ def refine_stage(roi, pixel_um, args, median_area_px):
     spec = (PipelineSpec(analysis_level=0, roi=roi)
             # The action chain receives these planes: hematoxylin (flooded) and eosin.
             .add("pixel.stain_deconvolution")
-            .add("pixel.gaussian_blur", sigma=BLUR_SIGMA)
+            .add("pixel.gaussian_blur", sigma=args.blur_sigma_px)
             .add("segment.refine_objects", auxiliaryName="all", maximumObjectSizePx=q["object_size"],
                  oversizeObjects="Keep", minimumAreaPx=q["minimum_area"], measurements="Area,Perimeter",
                  actions=[clumps]))
@@ -752,6 +766,21 @@ def _seed_floor(text):
     if not math.isfinite(value):
         raise argparse.ArgumentTypeError(f"must be a finite number, got {text}")
     return value
+
+
+def _positive_float(name):
+    """A type for the option name that takes a finite number above 0."""
+    def convert(text):
+        try:
+            value = float(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+        if not math.isfinite(value):
+            raise argparse.ArgumentTypeError(f"must be a finite number, got {text}")
+        if value <= 0:
+            raise argparse.ArgumentTypeError(f"{name} must be greater than 0")
+        return value
+    return convert
 
 
 class _Parser(argparse.ArgumentParser):
@@ -858,6 +887,13 @@ def build_parser():
                         help="with --seeds blob: the blob response a seed must exceed, in optical "
                              "density (brightfield) or pixel units (fluorescence); raise it to drop "
                              "seeds on weak texture (default 0)")
+    parser.add_argument("--blur-sigma-px", type=_positive_float("--blur-sigma-px"), default=BLUR_SIGMA,
+                        help="sigma of the smoothing before the threshold and the watershed, in "
+                             "pixels (default %(default)s); raise it when one nucleus is cut in two")
+    parser.add_argument("--marker-distance-um", type=_positive_float("--marker-distance-um"),
+                        help="two peaks closer than this are one nucleus (default 0.6 x the "
+                             "nucleus radius); raise it when peaks a nucleus apart give two "
+                             "objects; also widens the opening")
     parser.add_argument("--refine", action="store_true",
                         help="brightfield only: refine the watershed's nuclei with "
                              "segment.refine_objects, splitting clumps of touching nuclei")
