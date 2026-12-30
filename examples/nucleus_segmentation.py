@@ -96,12 +96,13 @@ either --seeds:
   --blur-sigma-px       the smoothing before the threshold and the watershed (default 1 pixel).
                         Raise it when one nucleus is cut in two. It reaches the mask, seeds
                         and nuclei stages, not the refinement stage of --refine.
-  --marker-distance-um  two peaks closer than this are one nucleus (default 0.6 times the
-                        nucleus radius, rounded down to whole pixels). Raise it a
-                        little when one nucleus gives two objects; lower it when touching
-                        nuclei stay one. Raising it also widens the opening, which removes
-                        nuclei narrower than about twice this distance: at d
-                        pixels, those less than 2 (d + 1) + 1 pixels wide.
+  --marker-distance-um  two peaks at or below this distance are one nucleus (default 0.6
+                        times the nucleus radius, rounded down to whole pixels). Raise
+                        it a little when one nucleus gives two objects; lower it when
+                        touching nuclei with a neck between them stay one. Raising it also
+                        widens the opening, which removes nuclei narrower than about twice
+                        this distance: at d pixels, those less than 2 (d + 1) + 1 pixels
+                        wide.
 
 --mode picks brightfield or fluorescence, by default from the channel count as in
 tissue_detection.py: 3 channels are brightfield, any other count fluorescence (a 3-channel
@@ -298,7 +299,7 @@ def nuclei_parameters(pixel_um, args, mode="brightfield"):
     # up to CLUMP_FACTOR nuclei wide, and removes larger areas: a strand or fold that wide
     # has no peak per nucleus, and one marker could not reach all of it.
     spacing = largest * CLUMP_FACTOR if mode == "fluorescence" else largest
-    # Two peaks closer than this are one nucleus.
+    # Two peaks at or below this distance are one nucleus.
     if args.marker_distance_um is not None:
         marker_distance = max(1, int(args.marker_distance_um / pixel_um))
     else:
@@ -898,11 +899,11 @@ def build_parser():
                              "two; reaches the mask, seeds and nuclei stages, not the "
                              "refinement stage of --refine")
     parser.add_argument("--marker-distance-um", type=_positive_float("--marker-distance-um"),
-                        help="two peaks closer than this are one nucleus (default 0.6 x the "
-                             "nucleus radius); raise it a little when one nucleus gives two "
-                             "objects; lower it when touching nuclei stay one; raising it "
-                             "also widens the opening, which removes nuclei narrower than "
-                             "about twice this distance")
+                        help="two peaks at or below this distance are one nucleus (default "
+                             "0.6 x the nucleus radius); raise it a little when one nucleus "
+                             "gives two objects; lower it when touching nuclei with a neck "
+                             "between them stay one; raising it also widens the opening, "
+                             "which removes nuclei narrower than about twice this distance")
     parser.add_argument("--refine", action="store_true",
                         help="brightfield only: refine the watershed's nuclei with "
                              "segment.refine_objects, splitting clumps of touching nuclei")
