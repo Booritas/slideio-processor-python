@@ -977,3 +977,51 @@ def test_blob_with_refine_runs(example, touching_slide, tmp_path, capsys):
     assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 16
     assert len(_features(tmp_path / "out" / "nuclei_raw.geojson")) == 16
     assert _pipeline_stages(tmp_path) == ["tissue", "nuclei_mask", "nuclei_seeds", "nuclei_raw", "nuclei"]
+
+
+def _stage_operations(tmp_path, stage):
+    """The parameters of the stage's operations, by name, from the pipeline file."""
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        stages = {s["stage"]: s for s in json.load(f)["stages"]}
+    return {op["name"]: op["parameters"] for op in stages[stage]["pipeline"]["operations"]}
+
+
+@pytest.mark.parametrize("sigma, count", [("1", 20), ("2", 12)])
+def test_blur_sigma_changes_the_split(example, clumped_slide, tmp_path, sigma, count):
+    """On clumped_slide: no blur from 0.5 to 3 px changes touching_slide's count in distance
+    mode. At the default marker distance none changes this slide's either, so the distance is
+    1.8 um (7 px), where the default blur finds the three discs of each line (8 + 4 x 3) and
+    2 px leaves each line whole (8 + 4). Measured."""
+    example.main(_refine_argv(clumped_slide, tmp_path, "--marker-distance-um", "1.8", "--blur-sigma-px", sigma))
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == count
+    assert _stage_operations(tmp_path, "nuclei")["pixel.gaussian_blur"] == {"sigma": float(sigma)}
+
+
+@pytest.mark.parametrize("option, count, distance", [
+    ((), 12, 10), (("--marker-distance-um", "1.8"), 20, 7)])
+def test_marker_distance_changes_the_split(example, clumped_slide, tmp_path, option, count, distance):
+    """On clumped_slide: the one distance that changes touching_slide's count does it through
+    the opening (the next test). The default here is int(0.6 x 18) = 10 px. Measured."""
+    example.main(_refine_argv(clumped_slide, tmp_path, *option))
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == count
+    assert _stage_operations(tmp_path, "nuclei")["segment.watershed"]["minimumMarkerDistancePx"] == distance
+
+
+def test_marker_distance_widens_the_opening(example, touching_slide, tmp_path):
+    # 2.5 um is 10 px, so the opening is 2 (10 + 1) + 1 = 23 px wide: it removes the 8 controls,
+    # 21 px wide in the default run, and keeps the 4 pairs, each still one object. Measured.
+    example.main(_distance_argv(touching_slide, tmp_path, "--marker-distance-um", "2.5"))
+    features = _features(tmp_path / "out" / "nuclei.geojson")
+    assert len(features) == 4
+    assert _pair_areas(features) == [[699]] * 4
+    assert _stage_operations(tmp_path, "nuclei")["pixel.morph_open"]["elementWidth"] == 23
+
+
+@pytest.mark.parametrize("option, count", [
+    ((), 48), (("--blur-sigma-px", "2"), 16), (("--marker-distance-um", "1.5"), 16)])
+def test_declumping_options_join_a_cut_nucleus(example, large_stained_slide, tmp_path, option, count):
+    """At the default diameter, 3 um, blob seeding cuts each of the 16 discs, 8 um wide, into
+    3 objects; either option alone gives one object per disc. Measured."""
+    example.main([str(large_stained_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"),
+                  "--pixel-size-um", "0.25", "--seeds", "blob", "--hematoxylin-threshold", "0.3", *option])
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == count

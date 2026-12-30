@@ -70,9 +70,11 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   distance transform, watershed). `--seeds blob` seeds the watershed from the maxima of a
   scale-normalised blob response instead (`pixel.blob_response`, `segment.local_maxima`) and
   cuts touching nuclei at the intensity valley between them, where each gets its own seed;
-  `--seed-floor` suppresses weak maxima. `--mode` picks brightfield or fluorescence, by
-  default from the channel count, as in `tissue_detection.py`; `--nuclear-channel` names the
-  nuclear channel when it is not called DAPI or Hoechst. Try it on a region first:
+  `--seed-floor` suppresses weak maxima. The watershed comes with the blur and marker distance
+  exposed for declumping (`--blur-sigma-px`, `--marker-distance-um`). `--mode` picks
+  brightfield or fluorescence, by default from the channel count, as in `tissue_detection.py`;
+  `--nuclear-channel` names the nuclear channel when it is not called DAPI or Hoechst. Try it
+  on a region first:
   `python nucleus_segmentation.py slide.svs --workspace ws --out out
   --roi 2200,4500,1000,1000 --overlay`
   The manual, [`nucleus_segmentation.md`](examples/nucleus_segmentation.md), covers the
