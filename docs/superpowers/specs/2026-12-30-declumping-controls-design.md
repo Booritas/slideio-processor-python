@@ -42,8 +42,9 @@ and closes row 1.3 as covered by existing controls.
   the split count, the measured table (below), the coupling with the opening radius, and how
   to choose (start from the defaults; raise the blur one step when a nucleus is cut in two;
   raise the distance a little when one nucleus still gives two objects, knowing it also
-  widens the opening, which removes nuclei narrower than about twice the distance; neither
-  helps a pair with no dip, which is `--seeds blob`'s or `--refine`'s case).
+  widens the opening, which removes nuclei narrower than about twice the distance; lower it
+  when touching nuclei with a neck between them stay one object; neither helps a pair
+  with no dip, which is `--seeds blob`'s or `--refine`'s case).
 - Tests: defaults unchanged (both modes' definitions equal to today's); each option changes
   the matching parameters in the definitions (watershed, local_maxima, opening radius,
   halos); refusals (0 and negative, non-finite); end to end on `touching_slide`: one value

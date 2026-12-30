@@ -98,9 +98,10 @@ either --seeds:
                         and nuclei stages, not the refinement stage of --refine.
   --marker-distance-um  two peaks closer than this are one nucleus (default 0.6 times the
                         nucleus radius, rounded down to whole pixels). Raise it a
-                        little when one nucleus gives two objects. It also widens the
-                        opening, which removes nuclei narrower than about twice this
-                        distance: at d pixels, those less than 2 (d + 1) + 1 pixels wide.
+                        little when one nucleus gives two objects; lower it when touching
+                        nuclei stay one. Raising it also widens the opening, which removes
+                        nuclei narrower than about twice this distance: at d
+                        pixels, those less than 2 (d + 1) + 1 pixels wide.
 
 --mode picks brightfield or fluorescence, by default from the channel count as in
 tissue_detection.py: 3 channels are brightfield, any other count fluorescence (a 3-channel
@@ -899,8 +900,9 @@ def build_parser():
     parser.add_argument("--marker-distance-um", type=_positive_float("--marker-distance-um"),
                         help="two peaks closer than this are one nucleus (default 0.6 x the "
                              "nucleus radius); raise it a little when one nucleus gives two "
-                             "objects; it also widens the opening, which removes nuclei "
-                             "narrower than about twice this distance")
+                             "objects; lower it when touching nuclei stay one; raising it "
+                             "also widens the opening, which removes nuclei narrower than "
+                             "about twice this distance")
     parser.add_argument("--refine", action="store_true",
                         help="brightfield only: refine the watershed's nuclei with "
                              "segment.refine_objects, splitting clumps of touching nuclei")

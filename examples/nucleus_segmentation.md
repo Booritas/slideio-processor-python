@@ -603,12 +603,16 @@ Slide 3 has 16 separate flat discs 8 µm wide. With `--seeds blob` and the defau
 2. If one nucleus is cut in two, raise the blur one step, for example from 1 to 2.
 3. If one nucleus still gives two objects, raise the distance a little. This also widens the
    opening, so nuclei narrower than about twice the distance are removed.
-4. A touching pair without a dip between its nuclei is not a case for these options. Use
+4. If touching nuclei stay one object although the mask has a neck between them, lower the
+   distance: on slide 2 with distance seeding, 1.8 µm instead of 2.7 gives all 20 discs. Below
+   about 0.4 r a single nucleus may start to split.
+5. A touching pair without a dip between its nuclei is not a case for these options. Use
    `--seeds blob` ([section 6.4](#64-blob-seeding---seeds-blob)) when the stain dips between
    them, or `--refine` ([section 6.3](#63-refinement---refine)).
 
-Steps 2 and 3 are measured for blob seeding only, on slide 3. None of these slides has a
-nucleus that distance seeding cuts in two.
+Steps 2 and 3 are measured for blob seeding only, on slide 3, and step 4 for distance seeding,
+on slide 2. None of these slides has a nucleus that distance seeding cuts in two, even at a
+distance of 1 px, so the 0.4 r in step 4 is a caution and not a measured limit.
 
 **Limits.** Both options must be greater than 0. The script sets no upper limit, but the library
 refuses extreme values and names its own parameters, not the options:
