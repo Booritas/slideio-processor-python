@@ -8,7 +8,8 @@ Runs five stages in one workspace, all from the library's built-in operations:
             the two added, so that a nucleus stained with DAB alone is found too
   cells     segment.expand_cells grows each nucleus by --cell-radius-um, and measures the
             nucleus, the cytoplasm and the whole cell on the hematoxylin and DAB planes;
-            --cell-growth propagation grows along the hematoxylin plane instead of by distance
+            --cell-growth propagation takes the cheapest path over the hematoxylin plane, so
+            that the border between two neighbours falls on a pale line
   classify  object.threshold_classes: each cell is negative, weak, moderate or strong by the
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
@@ -160,7 +161,8 @@ def check_growth(args, parser):
         parser.error("--cell-intensity-weight is required with --cell-growth propagation "
                      "(pixels per unit of hematoxylin optical density)")
     if args.cell_growth == "distance" and args.cell_intensity_weight is not None:
-        parser.error("--cell-intensity-weight applies only with --cell-growth propagation")
+        parser.error("--cell-intensity-weight applies only with --cell-growth propagation "
+                     "(pixels per unit of hematoxylin optical density)")
 
 
 def build_parser():
@@ -188,12 +190,14 @@ def build_parser():
     parser.add_argument("--cell-growth", choices=GROWTH_MODES, default="distance",
                         help="how a cell grows from its nucleus: distance, to --cell-radius-um in "
                              "every direction, or propagation, the cheapest path over the "
-                             "hematoxylin plane, which stops at pale gaps (default %(default)s; "
-                             "propagation needs --cell-intensity-weight)")
+                             "hematoxylin plane: a pale line or gap costs more to cross, so the "
+                             "border between two neighbours falls on it, and with a weight well "
+                             "above radius / (2 x contrast) a cell stops at unstained tissue "
+                             "(default %(default)s; propagation needs --cell-intensity-weight)")
     parser.add_argument("--cell-intensity-weight", type=_weight,
                         help="propagation only: pixels per unit of hematoxylin optical density; "
                              "about radius / (2 x contrast) in pixels and optical density; higher "
-                             "stops sooner at a pale line")
+                             "makes a pale line costlier to cross")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
