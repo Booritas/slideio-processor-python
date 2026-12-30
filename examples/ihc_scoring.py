@@ -9,7 +9,8 @@ Runs five stages in one workspace, all from the library's built-in operations:
   cells     segment.expand_cells grows each nucleus by --cell-radius-um, and measures the
             nucleus, the cytoplasm and the whole cell on the hematoxylin and DAB planes;
             --cell-growth propagation takes the cheapest path over the hematoxylin plane, so
-            that the border between two neighbours falls on a pale line
+            that with a sufficient --cell-intensity-weight the border between two neighbours
+            falls on a pale line
   classify  object.threshold_classes: each cell is negative, weak, moderate or strong by the
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
@@ -190,14 +191,17 @@ def build_parser():
     parser.add_argument("--cell-growth", choices=GROWTH_MODES, default="distance",
                         help="how a cell grows from its nucleus: distance, to --cell-radius-um in "
                              "every direction, or propagation, the cheapest path over the "
-                             "hematoxylin plane: a pale line or gap costs more to cross, so the "
-                             "border between two neighbours falls on it, and with a weight well "
-                             "above radius / (2 x contrast) a cell stops at unstained tissue "
-                             "(default %(default)s; propagation needs --cell-intensity-weight)")
+                             "hematoxylin plane: a pale line or gap costs more to cross, so "
+                             "with a sufficient weight, about radius in pixels / (2 x contrast), "
+                             "the border between two neighbours falls on it, and with one well "
+                             "above that a cell stops at unstained tissue; too high a weight "
+                             "keeps the cell on its nucleus wherever the plane varies (default "
+                             "%(default)s; propagation needs --cell-intensity-weight)")
     parser.add_argument("--cell-intensity-weight", type=_weight,
                         help="propagation only: pixels per unit of hematoxylin optical density; "
-                             "about radius / (2 x contrast) in pixels and optical density; higher "
-                             "makes a pale line costlier to cross")
+                             "about radius in pixels / (2 x contrast), contrast in optical "
+                             "density; higher makes a pale line costlier to cross, too high "
+                             "keeps the cell on its nucleus wherever the plane varies")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,

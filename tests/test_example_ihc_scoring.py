@@ -133,9 +133,11 @@ def _expand_cells(example, args, pixel_um=1.0):
 
 
 def test_distance_growth_definitions_unchanged(example, parse):
-    p = _expand_cells(example, parse())
-    assert "growth" not in p and "intensityWeight" not in p
-    assert p["radiusPx"] == 3 and p["nuclei"] == "nuclei"
+    # The whole dict: any other key or value would make the cells of an existing workspace stale.
+    assert _expand_cells(example, parse()) == {
+        "nuclei": "nuclei", "radiusPx": 3, "maximumNucleusSizePx": 15, "targetLayer": "cells",
+        "measurements": "Area,Perimeter,Centroid,BoundingBox,IntensityMean,IntensityStdDev,"
+                        "IntensityMin,IntensityMax,Shape,PlaneMean"}
 
 
 def test_propagation_carries_the_weight(example, parse):
@@ -145,11 +147,17 @@ def test_propagation_carries_the_weight(example, parse):
     assert p["intensityWeight"] == 0.0
 
 
+_UNIT = "(pixels per unit of hematoxylin optical density)"
+
+
 @pytest.mark.parametrize("argv, message", [
-    (["--cell-growth", "propagation"], "--cell-intensity-weight is required"),
-    (["--cell-intensity-weight", "40"], "only with --cell-growth propagation"),
+    (["--cell-growth", "propagation"],
+     f"--cell-intensity-weight is required with --cell-growth propagation {_UNIT}"),
+    (["--cell-intensity-weight", "40"],
+     f"--cell-intensity-weight applies only with --cell-growth propagation {_UNIT}"),
     (["--cell-growth", "propagation", "--cell-intensity-weight", "-1"], "not negative"),
     (["--cell-growth", "propagation", "--cell-intensity-weight", "nan"], "finite"),
+    (["--cell-growth", "propagation", "--cell-intensity-weight", "inf"], "finite"),
     (["--cell-growth", "sideways"], "invalid choice"),
 ])
 def test_growth_options_refused(example, capsys, argv, message):
