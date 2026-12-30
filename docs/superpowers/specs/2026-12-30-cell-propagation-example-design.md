@@ -83,3 +83,21 @@ AI-generated and human-reviewed before merge.
 
 The synthetic slide's geometry and the weights run, chosen so that the difference is visible
 and pinned from measurement; the exact words of the argparse errors.
+
+## Amendment (2026-12-30, after library main 0b035b1): the intensity ceiling
+
+Measured on the synthetic slides: a dark (hematoxylin 0.92) nucleus with a soft edge keeps its
+cell at its outline at the rule's weight, because the stain that fades out beyond the detected
+outline is charged (A's `cytoplasm.area` 60 against 665 for a brown nucleus). Library main
+0b035b1 adds `intensityCeiling` to `segment.expand_cells` in propagation mode: for the path
+cost only, a sample above the ceiling counts as the ceiling, so stain denser than the cytoplasm
+never charges a step, while a paler gap still does. Options considered for the example: expose
+the ceiling (chosen: it is the library's answer and the manual can say how to read it from a
+distance run); a free collar around the outline (rejected in the library design); document the
+limit and advise `distance` (what Task 3 wrote, now superseded).
+
+Built: `--cell-intensity-ceiling FLOAT`, in hematoxylin optical density, optional with
+`propagation` and refused with `distance`; finite (the library's rule); with it the stage gets
+`intensityCeiling=<value>`. Without it the stage is as before. The manual's §3.4 says to set it
+at the cytoplasm's typical hematoxylin, read from `cytoplasm.plane.0.mean` of a distance run,
+and the soft-edge table shows the rescue. Submodule pin cb33890 → 0b035b1.
