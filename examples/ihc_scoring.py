@@ -7,7 +7,8 @@ Runs five stages in one workspace, all from the library's built-in operations:
             nucleus_segmentation.py, with the colours separated into hematoxylin and DAB and
             the two added, so that a nucleus stained with DAB alone is found too
   cells     segment.expand_cells grows each nucleus by --cell-radius-um, and measures the
-            nucleus, the cytoplasm and the whole cell on the hematoxylin and DAB planes
+            nucleus, the cytoplasm and the whole cell on the hematoxylin and DAB planes;
+            --cell-growth propagation grows along the hematoxylin plane instead of by distance
   classify  object.threshold_classes: each cell is negative, weak, moderate or strong by the
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
@@ -68,6 +69,7 @@ SCORE = "score"
 CLASSES = ["negative", "weak", "moderate", "strong"]
 DEFAULT_CUTOFFS = (0.15, 0.4, 0.7)
 COMPARTMENTS = ("nucleus", "cytoplasm", "cell")
+GROWTH_MODES = ("distance", "propagation")
 # The standard measurements and PlaneMean, which records <compartment>.plane.<i>.mean.
 CELL_MEASUREMENTS = ("Area,Perimeter,Centroid,BoundingBox,IntensityMean,IntensityStdDev,"
                      "IntensityMin,IntensityMax,Shape,PlaneMean")
@@ -89,14 +91,19 @@ def nuclei_stage(roi, pixel_um, args, threshold):
     return StageDefinition(NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=TISSUE)
 
 
-def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um):
+def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um, growth="distance",
+                intensity_weight=None):
+    parameters = dict(
+        nuclei=NUCLEI, radiusPx=max(1, round(cell_radius_um / pixel_um)),
+        # A nucleus above this gets no cell; the nuclei stage keeps none wider.
+        maximumNucleusSizePx=max(2, math.ceil(max_nucleus_size_um / pixel_um)),
+        targetLayer=CELLS, measurements=CELL_MEASUREMENTS)
+    # Distance adds no key, so that a workspace from before the option stays up to date.
+    if growth == "propagation":
+        parameters.update(growth="Propagation", intensityWeight=intensity_weight)
     spec = (PipelineSpec(analysis_level=0, roi=roi)
             .add("pixel.stain_deconvolution", **DECONVOLUTION)
-            .add("segment.expand_cells", nuclei=NUCLEI,
-                 radiusPx=max(1, round(cell_radius_um / pixel_um)),
-                 # A nucleus above this gets no cell; the nuclei stage keeps none wider.
-                 maximumNucleusSizePx=max(2, math.ceil(max_nucleus_size_um / pixel_um)),
-                 targetLayer=CELLS, measurements=CELL_MEASUREMENTS))
+            .add("segment.expand_cells", **parameters))
     return StageDefinition(
         CELLS, spec, writes_layers=(CELLS,), restrict_to_layer=TISSUE,
         reads_layers_as_raster={NUCLEI: (NUCLEI, LayerRasterContent.OBJECT_ANCHOR)})
@@ -135,6 +142,27 @@ def _positive(text):
     return value
 
 
+def _weight(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("must be finite and not negative, in pixels per unit of "
+                                         f"hematoxylin optical density, got {text}")
+    return value
+
+
+def check_growth(args, parser):
+    """Refuses propagation without a weight, and a weight without propagation. Weight 0 is a
+    weight."""
+    if args.cell_growth == "propagation" and args.cell_intensity_weight is None:
+        parser.error("--cell-intensity-weight is required with --cell-growth propagation "
+                     "(pixels per unit of hematoxylin optical density)")
+    if args.cell_growth == "distance" and args.cell_intensity_weight is not None:
+        parser.error("--cell-intensity-weight applies only with --cell-growth propagation")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("slide", help="H-DAB stained brightfield (RGB) slide file")
@@ -157,6 +185,15 @@ def build_parser():
                         help="where the DAB is read (default %(default)s)")
     parser.add_argument("--cell-radius-um", type=_positive, default=3.0,
                         help="how far a cell reaches beyond its nucleus (default %(default)s um)")
+    parser.add_argument("--cell-growth", choices=GROWTH_MODES, default="distance",
+                        help="how a cell grows from its nucleus: distance, to --cell-radius-um in "
+                             "every direction, or propagation, the cheapest path over the "
+                             "hematoxylin plane, which stops at pale gaps (default %(default)s; "
+                             "propagation needs --cell-intensity-weight)")
+    parser.add_argument("--cell-intensity-weight", type=_weight,
+                        help="propagation only: pixels per unit of hematoxylin optical density; "
+                             "about radius / (2 x contrast) in pixels and optical density; higher "
+                             "stops sooner at a pale line")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
@@ -179,7 +216,9 @@ def nucleus_arguments(args):
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    check_growth(args, parser)
 
     slide = slideio.open_slide(args.slide, args.driver or nucleus.driver_for(args.slide))
     scene = slide.get_scene(args.scene)
@@ -200,7 +239,8 @@ def main(argv=None):
     definitions = [
         nucleus.tissue_stage(nucleus.coarse_level(scene, 32.0), "brightfield", tissue_minimum),
         nuclei_stage(roi, pixel_um, nuclei_args, threshold),
-        cells_stage(roi, pixel_um, args.cell_radius_um, nuclei_args.max_nucleus_size_um),
+        cells_stage(roi, pixel_um, args.cell_radius_um, nuclei_args.max_nucleus_size_um,
+                    args.cell_growth, args.cell_intensity_weight),
         classify_stage(args.compartment, args.cutoffs),
         score_stage(args.prefix),
     ]

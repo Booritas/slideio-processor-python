@@ -21,6 +21,15 @@ def example():
 
 
 @pytest.fixture
+def parse(example):
+    parser = example.build_parser()
+
+    def _parse(*argv):
+        return parser.parse_args(["slide.svs", "--workspace", "ws", "--out", "out", *argv])
+    return _parse
+
+
+@pytest.fixture
 def ihc_slide(tmp_path):
     """A 600x600 RGB PNG: white, a pale 500x500 tissue square and 25 nuclei of radius 6 px
     on a 5x5 grid: the 13 with i + j even blue (hematoxylin), the 12 others brown (DAB)."""
@@ -115,3 +124,35 @@ def test_refuses_a_non_rgb_scene(example, tmp_path):
     with pytest.raises(SystemExit, match="RGB"):
         example.main(_argv(path, tmp_path))
     assert not (tmp_path / "ws").exists()
+
+
+def _expand_cells(example, args, pixel_um=1.0):
+    stage = example.cells_stage(None, pixel_um, args.cell_radius_um, 15.0,
+                                args.cell_growth, args.cell_intensity_weight)
+    return dict(stage.pipeline.operations)["segment.expand_cells"]
+
+
+def test_distance_growth_definitions_unchanged(example, parse):
+    p = _expand_cells(example, parse())
+    assert "growth" not in p and "intensityWeight" not in p
+    assert p["radiusPx"] == 3 and p["nuclei"] == "nuclei"
+
+
+def test_propagation_carries_the_weight(example, parse):
+    p = _expand_cells(example, parse("--cell-growth", "propagation", "--cell-intensity-weight", "40"))
+    assert p["growth"] == "Propagation" and p["intensityWeight"] == 40.0
+    p = _expand_cells(example, parse("--cell-growth", "propagation", "--cell-intensity-weight", "0"))
+    assert p["intensityWeight"] == 0.0
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["--cell-growth", "propagation"], "--cell-intensity-weight is required"),
+    (["--cell-intensity-weight", "40"], "only with --cell-growth propagation"),
+    (["--cell-growth", "propagation", "--cell-intensity-weight", "-1"], "not negative"),
+    (["--cell-growth", "propagation", "--cell-intensity-weight", "nan"], "finite"),
+    (["--cell-growth", "sideways"], "invalid choice"),
+])
+def test_growth_options_refused(example, capsys, argv, message):
+    with pytest.raises(SystemExit) as e:
+        example.main(["slide.svs", "--workspace", "ws", "--out", "out", *argv])
+    assert e.value.code == 2 and message in capsys.readouterr().err
