@@ -10,7 +10,8 @@ Runs five stages in one workspace, all from the library's built-in operations:
             nucleus, the cytoplasm and the whole cell on the hematoxylin and DAB planes;
             --cell-growth propagation takes the cheapest path over the hematoxylin plane, so
             that with a sufficient --cell-intensity-weight the border between two neighbours
-            falls on a pale line
+            falls on a pale line; --cell-intensity-ceiling keeps the soft edge of a dark
+            nucleus from holding its cell back
   classify  object.threshold_classes: each cell is negative, weak, moderate or strong by the
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
@@ -94,7 +95,7 @@ def nuclei_stage(roi, pixel_um, args, threshold):
 
 
 def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um, growth="distance",
-                intensity_weight=None):
+                intensity_weight=None, intensity_ceiling=None):
     parameters = dict(
         nuclei=NUCLEI, radiusPx=max(1, round(cell_radius_um / pixel_um)),
         # A nucleus above this gets no cell; the nuclei stage keeps none wider.
@@ -103,6 +104,8 @@ def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um, growth="dist
     # Distance adds no key, so that a workspace from before the option stays up to date.
     if growth == "propagation":
         parameters.update(growth="Propagation", intensityWeight=intensity_weight)
+        if intensity_ceiling is not None:
+            parameters.update(intensityCeiling=intensity_ceiling)
     spec = (PipelineSpec(analysis_level=0, roi=roi)
             .add("pixel.stain_deconvolution", **DECONVOLUTION)
             .add("segment.expand_cells", **parameters))
@@ -155,15 +158,29 @@ def _weight(text):
     return value
 
 
+def _ceiling(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(
+            f"must be finite, in hematoxylin optical density, got {text}")
+    return value
+
+
 def check_growth(args, parser):
-    """Refuses propagation without a weight, and a weight without propagation. Weight 0 is a
-    weight."""
+    """Refuses propagation without a weight, and a weight or a ceiling without propagation.
+    Weight 0 is a weight, and ceiling 0 a ceiling."""
     if args.cell_growth == "propagation" and args.cell_intensity_weight is None:
         parser.error("--cell-intensity-weight is required with --cell-growth propagation "
                      "(pixels per unit of hematoxylin optical density)")
     if args.cell_growth == "distance" and args.cell_intensity_weight is not None:
         parser.error("--cell-intensity-weight applies only with --cell-growth propagation "
                      "(pixels per unit of hematoxylin optical density)")
+    if args.cell_growth == "distance" and args.cell_intensity_ceiling is not None:
+        parser.error("--cell-intensity-ceiling applies only with --cell-growth propagation "
+                     "(hematoxylin optical density)")
 
 
 def build_parser():
@@ -196,14 +213,22 @@ def build_parser():
                              "the border between two neighbours falls on it, and with one well "
                              "above that a cell stops at unstained tissue; too high a weight "
                              "keeps the cell on its nucleus wherever the plane varies around "
-                             "it, the nucleus's own soft edge included (default %(default)s; "
+                             "it, the nucleus's own soft edge included unless "
+                             "--cell-intensity-ceiling is set (default %(default)s; "
                              "propagation needs --cell-intensity-weight)")
     parser.add_argument("--cell-intensity-weight", type=_weight,
                         help="propagation only: pixels per unit of hematoxylin optical density; "
                              "about radius in pixels / (2 x contrast), contrast in optical "
                              "density; higher makes a pale line costlier to cross, too high "
                              "keeps the cell on its nucleus wherever the plane varies around "
-                             "it, the nucleus's own soft edge included")
+                             "it, the nucleus's own soft edge included unless "
+                             "--cell-intensity-ceiling is set")
+    parser.add_argument("--cell-intensity-ceiling", type=_ceiling,
+                        help="with propagation: hematoxylin optical density above which denser "
+                             "stain costs no more along the path; set it at the cytoplasm's "
+                             "typical value (cytoplasm.plane.0.mean of a distance run) so that "
+                             "a dark or soft-edged nucleus does not hold its cell back; no "
+                             "effect on paler gaps")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
@@ -250,7 +275,7 @@ def main(argv=None):
         nucleus.tissue_stage(nucleus.coarse_level(scene, 32.0), "brightfield", tissue_minimum),
         nuclei_stage(roi, pixel_um, nuclei_args, threshold),
         cells_stage(roi, pixel_um, args.cell_radius_um, nuclei_args.max_nucleus_size_um,
-                    args.cell_growth, args.cell_intensity_weight),
+                    args.cell_growth, args.cell_intensity_weight, args.cell_intensity_ceiling),
         classify_stage(args.compartment, args.cutoffs),
         score_stage(args.prefix),
     ]

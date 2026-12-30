@@ -129,7 +129,8 @@ def test_refuses_a_non_rgb_scene(example, tmp_path):
 
 def _expand_cells(example, args, pixel_um=1.0):
     stage = example.cells_stage(None, pixel_um, args.cell_radius_um, 15.0,
-                                args.cell_growth, args.cell_intensity_weight)
+                                args.cell_growth, args.cell_intensity_weight,
+                                args.cell_intensity_ceiling)
     return dict(stage.pipeline.operations)["segment.expand_cells"]
 
 
@@ -148,6 +149,19 @@ def test_propagation_carries_the_weight(example, parse):
     assert p["intensityWeight"] == 0.0
 
 
+def test_propagation_carries_the_ceiling(example, parse):
+    p = _expand_cells(example, parse(*_propagation(117, 0.051)))
+    assert p["growth"] == "Propagation" and p["intensityWeight"] == 117.0
+    assert p["intensityCeiling"] == 0.051
+    for ceiling in (0.0, -0.05):  # any finite number is a ceiling, 0 included
+        p = _expand_cells(example, parse(*_propagation(117, ceiling)))
+        assert p["intensityCeiling"] == ceiling
+
+
+def test_propagation_without_ceiling_omits_the_key(example, parse):
+    assert "intensityCeiling" not in _expand_cells(example, parse(*_propagation(117)))
+
+
 _UNIT = "(pixels per unit of hematoxylin optical density)"
 
 
@@ -160,6 +174,16 @@ _UNIT = "(pixels per unit of hematoxylin optical density)"
     (["--cell-growth", "propagation", "--cell-intensity-weight", "nan"], "finite"),
     (["--cell-growth", "propagation", "--cell-intensity-weight", "inf"], "finite"),
     (["--cell-growth", "sideways"], "invalid choice"),
+    (["--cell-growth", "distance", "--cell-intensity-ceiling", "0.05"],
+     "--cell-intensity-ceiling applies only with --cell-growth propagation "
+     "(hematoxylin optical density)"),
+    (["--cell-growth", "propagation", "--cell-intensity-weight", "117",
+      "--cell-intensity-ceiling", "nan"], "must be finite, in hematoxylin optical density"),
+    (["--cell-growth", "propagation", "--cell-intensity-weight", "117",
+      "--cell-intensity-ceiling", "inf"], "must be finite, in hematoxylin optical density"),
+    # with "=", since argparse takes a separate -inf for an option
+    (["--cell-growth", "propagation", "--cell-intensity-weight", "117",
+      "--cell-intensity-ceiling=-inf"], "must be finite, in hematoxylin optical density"),
 ])
 def test_growth_options_refused(example, capsys, argv, message):
     with pytest.raises(SystemExit) as e:
@@ -172,6 +196,7 @@ _TISSUE_H = 0.05115  # hematoxylin optical density of the tissue colour (240, 19
 _GAP_RADIUS = 12
 _RULE_WEIGHT = round(_GAP_RADIUS / (2 * _TISSUE_H))  # 117, the manual's rule with contrast h
 _STOP_WEIGHT = round(2 * _GAP_RADIUS / _TISSUE_H)    # 469: one step into the white costs 24
+_CEILING = 0.051                                     # the tissue's, as a user would write it
 
 
 def _gap_picture(path, nucleus, blur=0):
@@ -226,8 +251,9 @@ def _gap_cells(example, slide, tmp_path, *more):
     return cells
 
 
-def _propagation(weight):
-    return "--cell-growth", "propagation", "--cell-intensity-weight", str(weight)
+def _propagation(weight, ceiling=None):
+    options = "--cell-growth", "propagation", "--cell-intensity-weight", str(weight)
+    return options if ceiling is None else (*options, "--cell-intensity-ceiling", str(ceiling))
 
 
 def test_distance_growth_reaches_into_the_white(example, gap_slide, tmp_path):
@@ -283,17 +309,62 @@ def test_blue_nuclei_grow_like_brown_ones(example, tmp_path, weight, left, areas
     assert [cell["cytoplasm"] for cell in cells.values()] == areas
 
 
-def test_propagation_keeps_a_soft_edged_blue_nucleus_near_its_outline(example, tmp_path):
-    """The same slide blurred by 1 px: the stain fades out over the pixels around the detected
+def test_ceiling_leaves_the_gap_charged(example, gap_slide, tmp_path):
+    """The white is paler than the ceiling and costs what it did: the cells stop where they do in
+    test_propagation_rule_weight."""
+    without = _gap_cells(example, gap_slide, tmp_path, *_propagation(_RULE_WEIGHT))
+    # just above the tissue: no sample is over the ceiling, and nothing changes
+    assert _gap_cells(example, gap_slide, tmp_path, *_propagation(_RULE_WEIGHT, 0.052)) == without
+
+    cells = _gap_cells(example, gap_slide, tmp_path, *_propagation(_RULE_WEIGHT, _CEILING))
+    assert cells["A"]["left"] == 49  # one pixel of white, as without the ceiling
+    assert cells["B"]["right"] == 312 and cells["C"]["left"] == 314
+    # 0.051 is just below the tissue's 0.05115, so the 3e-6 between nucleus and tissue is gone
+    # too, and with it the reason the paths of exactly 12 px were over the cap: 11 px more each
+    assert [cell["cytoplasm"] for cell in without.values()] == [665, 679, 702]
+    assert [cell["cytoplasm"] for cell in cells.values()] == [676, 690, 713]
+
+
+def test_ceiling_rescues_the_soft_edged_blue_nucleus(example, tmp_path):
+    """The blue slide blurred by 1 px: the stain fades out over the pixels around the detected
     nucleus, no corner of it touches plain tissue, and that fall is charged. At the rule's weight
-    the cell keeps 60 px of cytoplasm of the 816 distance growth gives it (cells.csv)."""
+    the cell keeps 60 px of cytoplasm of the 816 distance growth gives it. A ceiling at the
+    tissue's hematoxylin takes the charge away.
+
+    The ceiling is the tissue's 0.051, not a reading from the distance run: on this slide
+    cytoplasm.plane.0.mean is 0.071 to 0.081, raised by the soft edge inside the ring. The
+    median reading, 0.078, is the last case."""
     slide = _gap_picture(tmp_path / "soft.png", (70, 40, 120), blur=1)
-    assert _gap_cells(example, slide, tmp_path)["A"]["cytoplasm"] == 816
+    distance = _gap_cells(example, slide, tmp_path)
+    assert distance["A"]["cytoplasm"] == 816
+    reading = sorted(cell["hematoxylin"] for cell in distance.values())[1]
+    assert reading == pytest.approx(0.078, abs=5e-4)
+
     cells = _gap_cells(example, slide, tmp_path, *_propagation(_RULE_WEIGHT))
     assert cells["A"]["left"] == 53 and cells["A"]["right"] == 68  # the drawn disc is x 54..66
     for cell in cells.values():
         assert cell["nucleus"] == 93 and cell["cytoplasm"] == 60
         assert cell["hematoxylin"] > 0.3  # 0.365: mostly the nucleus's own fading stain
+
+    # 706 against the sharp brown nucleus's 676 at this ceiling: the blur softens the tissue edge
+    # too, and A goes to x 47 instead of 49. It also fills the white line to about 0.018, so that
+    # its contrast is 0.033, not 0.051: this weight is below the rule's there, and B has
+    # the line, as with distance growth.
+    cells = _gap_cells(example, slide, tmp_path, *_propagation(_RULE_WEIGHT, _CEILING))
+    assert [cell["cytoplasm"] for cell in cells.values()] == [706, 724, 713]
+    assert cells["A"]["left"] == 47
+    assert cells["B"]["right"] == 314 and cells["C"]["left"] == 314
+
+    # At twice the weight nobody has the line, and the cells keep their size.
+    cells = _gap_cells(example, slide, tmp_path, *_propagation(2 * _RULE_WEIGHT, _CEILING))
+    assert [cell["cytoplasm"] for cell in cells.values()] == [661, 684, 709]
+    assert cells["A"]["left"] == 50
+    assert cells["B"]["right"] == 312 and cells["C"]["left"] == 314
+
+    # The reading is too high here, and what lies between it and the tissue is still charged:
+    # most of the cell is back, not all of it.
+    cells = _gap_cells(example, slide, tmp_path, *_propagation(_RULE_WEIGHT, 0.078))
+    assert cells["A"]["cytoplasm"] == 578
 
 
 def test_mode_change_reruns_the_cells_stage(example, gap_slide, tmp_path, capsys):
