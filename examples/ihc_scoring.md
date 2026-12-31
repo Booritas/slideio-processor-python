@@ -375,8 +375,10 @@ tissue: 3 cells in 1 regions, distance to the edge mean 88.0 um, nearest 0.0 um
 ```
 
 The first two figures count the cells with a parent, and the regions that are their parents. The
-mean and the nearest are of `relate/tissue.distance.um` over all cells. The script prints
-`tissue: no cells` when there is no cell.
+mean and the nearest are of `relate/tissue.distance.um` over those attached cells only. A cell whose
+anchor pixel lies outside the tissue polygon is left out of the line but keeps its row figures in
+`cells.csv`: `relate/tissue.inside` 0 and its signed distances. The script prints
+`tissue: no cells` when no cell is attached.
 
 **Regions.** With `--roi`, the cells come only from the region given, but the tissue stage covers
 the whole slide. The distance is to the tissue edge, not to the edge of `--roi`.

@@ -49,9 +49,9 @@ import os
 import sys
 
 import slideio
-from slideio_processor import (Configuration, ExportSpec, LayerRasterContent, ObjectQuery,
-                               ObjectRule, PipelineFile, PipelineSpec, StageDefinition,
-                               Workspace)
+from slideio_processor import (AttachmentFilter, Configuration, ExportSpec, LayerRasterContent,
+                               ObjectQuery, ObjectRule, PipelineFile, PipelineSpec,
+                               StageDefinition, Workspace)
 
 
 def _sibling(name):
@@ -438,8 +438,9 @@ def main(argv=None):
             # Cells per tissue region through the parent edges, which cells.csv does not carry.
             regions = ws.summarise(layer=CELLS, group_by="parent", include_ungrouped=False)["groups"]
             group = ws.summarise(layer=CELLS, measurement="tissue.distance.um",
-                                 statistics=("mean", "min"), asserted_by=RELATE)["groups"][0]
-            if group["measured"] == 0:
+                                 statistics=("mean", "min"), asserted_by=RELATE,
+                                 attachment=AttachmentFilter.ATTACHED_ONLY)["groups"][0]
+            if not regions or group["measured"] == 0:
                 print("tissue: no cells")
             else:
                 print(f"tissue: {sum(r['count'] for r in regions)} cells in {len(regions)} regions, "
