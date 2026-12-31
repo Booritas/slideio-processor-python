@@ -56,12 +56,14 @@ opt-in behind a flag, so the default run and its outputs stay as they are.
    its tissue region (the cells were segmented inside the tissue, so `tissue.inside` is 1 and
    the distances positive, 0 at the edge) and the measurements `tissue.inside`,
    `tissue.distance`, `tissue.centroidDistance` with `.um` twins; `cells.csv` carries them as
-   `relate/tissue.*` (the distances as `.um` only, as for neighbours) and the parent in its
-   `parent_id` column (the CSV writer's parent columns, empty before). Summary line, from
-   `ws.summarise(layer=CELLS, measurement="tissue.distance", statistics=("mean", "min"),
-   asserted_by=RELATE)`: `tissue edge: mean distance {mean:.1f} um, nearest {min:.1f} um`, or
-   `tissue edge: no cells` when nothing was measured; the pixel size is known in the example
-   (the `.um` twin is used: `tissue.distance.um`). Without the flag, a stale kept `relate`
+   `relate/tissue.*` (the distances as `.um` only, as for neighbours). The parent edges do not
+   reach `cells.csv`: the workspace export writes `ColumnSchema::standard()`, whose parent
+   columns are off, and `ExportSpec` has no switch for them (a library follow-up, §Follow-ups).
+   The edges show in the summary instead: `ws.summarise(layer=CELLS, group_by="parent")`
+   counts the cells per tissue region through the edges, and `ws.summarise(layer=CELLS,
+   measurement="tissue.distance.um", statistics=("mean", "min"), asserted_by=RELATE)` gives the
+   distances. One line: `tissue: {attached} cells in {regions} regions, distance to the edge
+   mean {mean:.1f} um, nearest {min:.1f} um`, or `tissue: no cells` when nothing was measured. Without the flag, a stale kept `relate`
    stage warns on stderr as the neighbours one does: `relate stage is stale: its figures in
    cells.csv are outdated or missing; pass --tissue-distance to refresh them`. The pipeline
    file carries the stage. Manual `ihc_scoring.md`: a new §3.7 "Tissue distance
@@ -80,8 +82,8 @@ opt-in behind a flag, so the default run and its outputs stay as they are.
    `UNATTACHED_ONLY` on a layer without edges returning everything);
    `tests/test_example_ihc_scoring.py` (the stage definition; on the gap slide with
    `--tissue-distance`: three rows with `relate/tissue.inside` 1, `relate/tissue.distance.um`
-   ≥ 0 and A's smaller than B's and C's (A sits 4 px inside the tissue edge), `parent_id` equal
-   for the three and naming the tissue layer, the summary line's shape; without the flag no
+   ≥ 0 and A's smaller than B's and C's (A sits 4 px inside the tissue edge), `summarise(group_by="parent")`
+   giving one tissue region with the three cells, the summary line's shape; without the flag no
    `relate/` column; the stale warning after a run with the flag and one without).
 
 ## My calls
@@ -91,6 +93,12 @@ opt-in behind a flag, so the default run and its outputs stay as they are.
 - `attachment` is a Python-side `IntEnum`, not three booleans, mirroring `SpatialPredicate`.
 - The attachment filter is listed under `ObjectQuery`'s filters in the README and the
   docstring; `hasSpatialFilter`-style semantics are the library's.
+
+## Follow-ups
+
+- A `parent` switch on the CSV and GeoJSON exports (library `ExportSpec`, then
+  `ExportSpec.csv(..., parent=True)` here), so `cells.csv` can carry `parent_id`.
+- An example over imported QuPath regions with the own-label filter.
 
 ## Left to the builder
 
