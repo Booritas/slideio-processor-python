@@ -303,9 +303,10 @@ def build_parser():
                              f"(default {DEFAULT_MEMBRANE_THRESHOLD})")
     parser.add_argument("--neighbour-radius-um", type=_positive,
                         help="radius in micrometres, measured edge to edge, within which another "
-                             "cell counts as a neighbour; records neighbours.count, .touching, "
-                             ".distance and .centroidDistance per cell in cells.csv (default: no "
-                             "neighbours stage)")
+                             "cell counts as a neighbour; fills the columns "
+                             "neighbours/neighbours.count, .touching, .distance and "
+                             ".centroidDistance of cells.csv, the two distances in micrometres "
+                             "with the ending .um (default: no neighbours stage)")
     parser.add_argument("--neighbour-class", choices=CLASSES,
                         help="count only the cells of this class, as the classify stage grades "
                              "them; refused without --neighbour-radius-um")
@@ -394,10 +395,11 @@ def main(argv=None):
             if definition.name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
                 print("no tissue found: the later stages read nothing outside the tissue regions; "
                       "check --pixel-size-um", file=sys.stderr, flush=True)
-        # An earlier run's neighbours stage stays declared, and its counts in the exports.
+        # An earlier run's neighbours stage stays declared. Its figures stay in the exports until
+        # the cells stage runs again.
         if args.neighbour_radius_um is None and any(
                 info.name == NEIGHBOURS and info.stale for info in ws.stages):
-            print("neighbours stage is stale: cells.csv carries its last counts; "
+            print("neighbours stage is stale: its figures in cells.csv are outdated or missing; "
                   "pass --neighbour-radius-um to refresh them", file=sys.stderr, flush=True)
 
         groups = ws.summarise(layer=CELLS, group_by=("labels_of", CLASSIFY))["groups"]

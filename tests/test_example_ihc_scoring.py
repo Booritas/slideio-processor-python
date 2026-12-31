@@ -714,6 +714,8 @@ def test_neighbour_class_change_reruns_only_the_stage(example, ring_slide, tmp_p
     membrane = "--membrane-width-um", "3", "--compartment", "membrane", "--neighbour-radius-um", "120"
     run(*membrane)
     lines = run(*membrane, "--neighbour-class", "weak")
+    assert "stage tissue: up to date" in lines and "stage nuclei: up to date" in lines
+    assert "stage cells: up to date" in lines
     assert "stage score: up to date" in lines and "stage classify: up to date" in lines
     assert "stage neighbours: 0 objects written, 3 objects annotated" in lines
     # New cut-offs re-run the classifier, and the neighbours stage that depends on it.
@@ -733,6 +735,10 @@ def test_removing_the_radius_keeps_the_columns(example, ring_slide, tmp_path):
     assert [cell["count"] for cell in cells.values()] == [1, 2, 1]
 
 
+_STALE_NEIGHBOURS = ("neighbours stage is stale: its figures in cells.csv are outdated or missing; "
+                     "pass --neighbour-radius-um to refresh them")
+
+
 def test_stale_neighbours_warn_without_the_radius(example, ring_slide, tmp_path, capsys):
     def errors(*more):
         capsys.readouterr()
@@ -740,9 +746,16 @@ def test_stale_neighbours_warn_without_the_radius(example, ring_slide, tmp_path,
                     "--compartment", "membrane", *more)
         return capsys.readouterr().err
 
-    warning = ("neighbours stage is stale: cells.csv carries its last counts; "
-               "pass --neighbour-radius-um to refresh them")
-    assert warning not in errors("--neighbour-radius-um", "120", "--neighbour-class", "weak")
+    assert _STALE_NEIGHBOURS not in errors("--neighbour-radius-um", "120", "--neighbour-class", "weak")
     # The kept stage is up to date until new cut-offs re-run the classifier it depends on.
-    assert warning not in errors()
-    assert warning in errors("--cutoffs", "0.2,0.4,0.7")
+    assert _STALE_NEIGHBOURS not in errors()
+    assert _STALE_NEIGHBOURS in errors("--cutoffs", "0.2,0.4,0.7")
+
+
+def test_stale_neighbours_warn_after_the_cells_rerun(example, ring_slide, tmp_path, capsys):
+    _ring_cells(example, ring_slide, tmp_path, "--neighbour-radius-um", "120")
+    capsys.readouterr()
+    # Another cell radius replaces the cells, and the figures recorded on them go with them.
+    cells = _ring_cells(example, ring_slide, tmp_path, "--cell-radius-um", "10")
+    assert _STALE_NEIGHBOURS in capsys.readouterr().err
+    assert [cell["count"] for cell in cells.values()] == [None, None, None]
