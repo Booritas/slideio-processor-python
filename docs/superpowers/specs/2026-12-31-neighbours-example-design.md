@@ -58,7 +58,11 @@ three rules after the pin moves.
   classify stage (`label=C, labelled_by="classify"`, `depends_on=("classify",)`). Refused
   without a radius, as `--membrane-threshold` is without a width.
 - Without the radius no stage is declared; a workspace that had one keeps the stage and its
-  measurements until a run with a radius replaces it (the same as the membrane columns).
+  measurements until a run with a radius replaces it (the same as the membrane columns). As
+  built: when that kept stage is stale (its classifier ran again), the script warns on stderr
+  that `cells.csv` carries the last counts, since the API cannot remove a stage.
+- As built: the CSV names the columns with the stage prefix, `neighbours/neighbours.count`
+  and so on, as it does for `classify/class`.
 - The summary prints `neighbours: mean <m> within <R> um` from
   `ws.summary(layer=CELLS, measurements=["neighbours.count"])`, after the scores.
 - `cells.csv` carries the columns through the existing export; nothing else changes.
