@@ -84,6 +84,8 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   class per cell, and positivity, H-score and Allred score per tissue region and for the slide.
   With `--membrane-width-um` it also measures a membrane band, which `--compartment membrane`
   grades, and records each cell's ring completeness.
+  With `--neighbour-radius-um` it also counts, per cell, the cells (or with `--neighbour-class`
+  the cells of one class) within that radius.
   The default cut-offs need calibrating per marker, scanner and protocol.
   `python ihc_scoring.py slide.svs --workspace ws --out out --roi 2200,4500,1000,1000`
   The manual, [`ihc_scoring.md`](examples/ihc_scoring.md), covers the stages, the cut-offs, the
@@ -444,6 +446,12 @@ print(result.objects_annotated, result.objects_skipped)
   `<prefix>.cells`, `.unclassified`, `.positive`, `.positivity`, `.h_score` and `.allred`
   on it. Its `bins` is 2 or 4 and equals the number of classes the `classes` stage produces.
   That stage must be listed in `depends_on`; the rule refuses the stage otherwise.
+  `ObjectRule.neighbours` (`object.neighbours`) records, per selected object, the objects of a
+  layer within `radius_px` of its outline: `<prefix>.count` and `.touching`, and, when the count
+  is above 0, `.distance` and `.centroidDistance` to the nearest, with `.um` twins when the pixel
+  size is known. `label` with `labelled_by` keeps only one class of a `threshold_classes` stage,
+  which `depends_on` must list. A pool `layer` other than the selected one must be in
+  `reads_layers`.
   `ObjectRule(name, parameters)` spells any rule that `registered_rules()` lists; an unknown
   name fails when the stage runs.
 - **Dependencies.** A stage depends on the stages that write its selection's layer. Name a

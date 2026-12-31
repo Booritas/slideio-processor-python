@@ -61,6 +61,7 @@ tissue            the tissue regions; the scores are stored on them
 | `cells` | `pixel.stain_deconvolution`, then `segment.expand_cells`, which grows each nucleus by `--cell-radius-um`, by distance or, with `--cell-growth propagation`, along the cheapest path over the hematoxylin plane ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)), and measures its compartments, with `--membrane-width-um` the membrane too ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
 | `classify` | `object.threshold_classes`: each cell is `negative`, `weak`, `moderate` or `strong` by the mean DAB of its `--compartment`: `nucleus`, `cytoplasm`, `cell` or `membrane` |
 | `score` | `object.score`: cells, positive cells, positivity, H-score and Allred score of each tissue region |
+| `neighbours` | Only with `--neighbour-radius-um`. `object.neighbours`: the cells within the radius of each cell, edge to edge, or with `--neighbour-class` only those of that class ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 
 The `nuclei` chain differs from the H&E chain in two places:
 
@@ -289,6 +290,43 @@ does not follow `--cutoffs`.
 ring's completeness with its intensity needs an object rule over two measurements, which the
 classify stage does not have yet.
 
+### 3.6 Neighbours (`--neighbour-radius-um`, `--neighbour-class`)
+
+```
+python examples/ihc_scoring.py slide.svs --workspace ws --out out \
+    --roi 2200,4500,1000,1000 --neighbour-radius-um 10 --neighbour-class strong
+```
+
+With `--neighbour-radius-um` a `neighbours` stage records four figures on each cell. `cells.csv`
+holds them in these columns:
+
+| Column | Meaning |
+|---|---|
+| `neighbours/neighbours.count` | Cells within the radius. The cell itself is not counted. |
+| `neighbours/neighbours.touching` | Those at distance 0 |
+| `neighbours/neighbours.distance` | Edge-to-edge distance to the nearest of them, in level-0 pixels |
+| `neighbours/neighbours.centroidDistance` | Centroid distance to that same cell, in level-0 pixels |
+
+The two distances have twins in micrometres, `neighbours/neighbours.distance.um` and
+`neighbours/neighbours.centroidDistance.um`. The count and the touching count are recorded for
+every cell with an outline. The distances are recorded only when the count is above 0. When no
+cell has a neighbour, `cells.csv` has no distance column. The columns named `neighbours.*`, without
+`neighbours/`, exist and are empty.
+
+**The radius** is measured edge to edge, from one cell's outline to the other's. It is not the
+distance between nuclei. A cell reaches at most `--cell-radius-um` beyond its nucleus. Two nuclei
+of neighbouring cells can therefore lie up to the radius plus twice the cell radius apart.
+
+**The class.** `--neighbour-class` counts only the cells that the `classify` stage put in that
+class. The cells that get the figures can be of any class. A class that no cell has gives 0 in the
+count and the touching count.
+
+After the scores the script prints the mean count over the cells, for example
+`neighbours: mean 2.41 within 10 um`. It prints `neighbours: no cells` when there is no cell.
+
+The rule is defined in the library's `docs/algorithms/neighbours.md`
+([neighbour queries](../extern/slideio-processor/docs/algorithms/neighbours.md)).
+
 ## 4. Output
 
 Everything goes to `--out`, which is created if it is missing.
@@ -296,9 +334,9 @@ Everything goes to `--out`, which is created if it is missing.
 | File | Contents |
 |---|---|
 | `cells.geojson` | One polygon per cell in level-0 pixel coordinates. QuPath and slideio-view can import it. |
-| `cells.csv` | One row per cell with its measurements, among them `nucleus.plane.1.mean` (DAB) and the class in `classify/class` |
+| `cells.csv` | One row per cell with its measurements, among them `nucleus.plane.1.mean` (DAB) and the class in `classify/class`; with `--neighbour-radius-um` also the `neighbours/neighbours.*` columns ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 | `tissue.csv` | One row per tissue region, with its scores in `score/ki67.cells`, `.unclassified`, `.positive`, `.positivity`, `.h_score` and `.allred` (with `--prefix` in place of `ki67`) |
-| `ihc_pipeline.json` | The five stages and the exports as a pipeline file for `slideio-processor run` |
+| `ihc_pipeline.json` | The five stages, or six when the workspace holds a `neighbours` stage, and the exports as a pipeline file for `slideio-processor run` |
 
 The columns of `tissue.csv` without `score/` (`ki67.cells` and so on) are empty. Positivity is a
 fraction from 0 to 1 in the file.
@@ -307,9 +345,10 @@ The pixel parameters in the pipeline file follow from this slide's pixel size. R
 slides scanned at another resolution, and pass `--pixel-size-um` to `slideio-processor run` when
 this script printed `(override)`.
 
-Console output of the first run looks like this (the numbers are illustrative). The two last
-stages annotate objects and write none, so they report 0 objects written and the number they
-annotated: the cells for `classify`, the tissue regions for `score`.
+Console output of the first run looks like this (the numbers are illustrative). The stages
+`classify`, `score` and `neighbours` annotate objects and write none, so they report 0 objects
+written and the number they annotated: the cells for `classify` and `neighbours`, the tissue
+regions for `score`.
 
 ```
 pixel size: 0.25 um (from the slide)
@@ -330,6 +369,14 @@ positivity: 31.6%
 h_score: 52.6
 allred: 5
 wrote out/cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json
+```
+
+With `--neighbour-radius-um 10` the output also holds these lines, the first after the
+`stage score` line and the second after the `allred` line (the numbers are illustrative):
+
+```
+stage neighbours: 0 objects written, 380 objects annotated
+neighbours: mean 2.41 within 10 um
 ```
 
 The figures after the class counts are the **slide total** over all cells. `positivity`,
@@ -375,12 +422,26 @@ the stages that depend on it.
 
 | You change | Stages that run again |
 |---|---|
-| `--cutoffs`, `--compartment` | `classify`, `score` |
+| `--cutoffs`, `--compartment` | `classify`, `score`, and `neighbours` when `--neighbour-class` is set |
 | `--prefix` | `score` |
 | `--membrane-width-um` (when its pixel count changes), `--membrane-threshold` | `cells`, `classify`, `score` |
 | `--cell-radius-um`, `--cell-growth`, `--cell-intensity-weight`, `--cell-intensity-ceiling` | `cells`, `classify`, `score` |
 | a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
+| `--neighbour-radius-um`, `--neighbour-class` | `neighbours` |
+
+With `--neighbour-radius-um`, `neighbours` also runs again whenever `cells` does.
+
+When you remove `--neighbour-radius-um`, the workspace keeps the `neighbours` stage and
+`cells.csv` keeps its filled columns. The stage does not run without the option. It becomes stale
+when `cells` runs again, or, if it counted one class, when `classify` runs again. A new run of
+`cells` discards the old figures with the old cells, so the columns are then empty. After a new run
+of `classify` alone they hold the counts of the old classes. For a stale stage the script prints
+this to stderr:
+
+```
+neighbours stage is stale: its figures in cells.csv are outdated or missing; pass --neighbour-radius-um to refresh them
+```
 
 New cut-offs do not change the `cells` stage, with or without a membrane width. When you remove the
 width, `cells.csv` of the same workspace keeps the `membrane.*` columns, with empty fields.
@@ -399,6 +460,7 @@ Use a separate workspace for each slide and scene.
 | A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight). No weight stops a cell whose nucleus lies directly against bare glass |
 | Cells barely larger than their nuclei in propagation mode | Dark or soft-edged nuclei, whose own stain is charged; otherwise a weight too large for the tissue | For dark or soft-edged nuclei `--cell-intensity-ceiling` at the cytoplasm's hematoxylin ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)); for the rest a lower `--cell-intensity-weight` |
 | `membrane.completeness` is 0 on cells with a visible ring | The band misses the ring because of the cell radius, or the threshold is too high | Check `--cell-radius-um` and `--membrane-threshold` ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
+| `neighbours stage is stale: ...` | The workspace keeps a `neighbours` stage from an earlier run, and `cells` or `classify` ran again since | Pass `--neighbour-radius-um`, and `--neighbour-class` if you used it ([section 6](#6-workspace-and-re-runs)) |
 | Positivity differs from a reader's | Cut-offs not calibrated, or the wrong compartment | [Section 5](#5-choosing-the-cut-offs) |
 | `IHC scoring needs an RGB scene` | Grey or multichannel scene | Pick the brightfield scene with `--scene` |
 | `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |
@@ -423,6 +485,8 @@ Use a separate workspace for each slide and scene.
 | `--cell-intensity-ceiling` | none | With `propagation`, optional: hematoxylin optical density above which denser stain costs no more along the path; set it at the cytoplasm's typical value; any finite number; refused with `distance` |
 | `--membrane-width-um` | none | Width of the membrane band in µm; positive; at most 32 px after conversion, at least 1 px; with it `cytoplasm.*` exclude the band ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
 | `--membrane-threshold` | 0.15 | DAB optical density that a sector's mean must reach to count as stained, for `membrane.completeness`; any finite number; refused without `--membrane-width-um` |
+| `--neighbour-radius-um` | none | Radius in µm, edge to edge, within which a cell is a neighbour; positive; adds the `neighbours` stage ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
+| `--neighbour-class` | all cells | One of `negative`, `weak`, `moderate`, `strong`: count only the cells of that class; refused without `--neighbour-radius-um` |
 | `--prefix` | `ki67` | Prefix of the score columns |
 | `--threshold-method` | `multi-otsu` | How the nucleus threshold is set; the methods are those of [nucleus_segmentation.py](nucleus_segmentation.md#5-choosing-the-threshold) |
 | `--hematoxylin-threshold` | — | Fixed nucleus cut-off; here in the optical density of hematoxylin **plus DAB** |
