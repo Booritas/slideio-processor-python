@@ -598,8 +598,8 @@ class ObjectRule:
                assign_parent=True, maximum_distance_px=None) -> "ObjectRule":
         """object.relate: relates each selected object to the objects of layer regions. It
         records <prefix>.inside, and, when a region is found, <prefix>.distance and
-        .centroidDistance in level-0 pixels to that region's boundary, positive inside and
-        negative outside, with .um twins when the pixel size is known; maximum_distance_px
+        .centroidDistance in level-0 pixels, to the boundary of its region or, outside every
+        region, of the nearest one, positive inside and negative outside, with .um twins when the pixel size is known; maximum_distance_px
         drops the distances beyond it. A region holding the object becomes its parent, unless
         the object has one already or assign_parent is False. The regions layer must be in the
         stage's reads_layers and, with assign_parent, be an ancestor of the selected layer.

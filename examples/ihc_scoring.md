@@ -61,6 +61,7 @@ tissue            the tissue regions; the scores are stored on them
 | `cells` | `pixel.stain_deconvolution`, then `segment.expand_cells`, which grows each nucleus by `--cell-radius-um`, by distance or, with `--cell-growth propagation`, along the cheapest path over the hematoxylin plane ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)), and measures its compartments, with `--membrane-width-um` the membrane too ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
 | `classify` | `object.threshold_classes`: each cell is `negative`, `weak`, `moderate` or `strong` by the mean DAB of its `--compartment`: `nucleus`, `cytoplasm`, `cell` or `membrane` |
 | `score` | `object.score`: cells, positive cells, positivity, H-score and Allred score of each tissue region |
+| `relate` | Only with `--tissue-distance`. `object.relate`: each cell gets its tissue region as its parent, and its distance to the tissue edge ([section 3.7](#37-tissue-distance---tissue-distance)) |
 | `neighbours` | Only with `--neighbour-radius-um`. `object.neighbours`: the cells within the radius of each cell, edge to edge, or with `--neighbour-class` only those of that class ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 
 The `nuclei` chain differs from the H&E chain in two places:
@@ -335,6 +336,54 @@ After the scores the script prints the mean count over the cells, for example
 The rule is defined in the library's `docs/algorithms/neighbours.md`
 ([neighbour queries](../extern/slideio-processor/docs/algorithms/neighbours.md)).
 
+### 3.7 Tissue distance (`--tissue-distance`)
+
+```
+python examples/ihc_scoring.py slide.svs --workspace ws --out out \
+    --roi 2200,4500,1000,1000 --tissue-distance
+```
+
+With `--tissue-distance` a `relate` stage runs `object.relate` over the cells and the tissue
+regions. It does two things.
+
+- **The parent edge.** A cell that a tissue region holds gets that region as its parent. The edge
+  is what `ws.summarise(layer="cells", group_by="parent")` and the attachment filter of
+  `ws.objects` see, for example `attachment=AttachmentFilter.ATTACHED_ONLY`. `cells.csv` does not
+  carry it, because the CSV export writes no parent column.
+- **The figures.** Each cell records whether a region holds it and how far it is from the edge of
+  the tissue. `cells.csv` holds them in these columns:
+
+| Column | Meaning |
+|---|---|
+| `relate/tissue.inside` | 1 when a tissue region holds the cell, else 0 |
+| `relate/tissue.distance.um` | Distance from the cell's outline to the region's boundary, in micrometres |
+| `relate/tissue.centroidDistance.um` | Distance from the cell's centroid to the same boundary, in micrometres |
+
+The distances are positive inside and negative outside. The workspace also stores both in level-0
+pixels. The boundary includes the edges of holes in the tissue.
+
+**Inside and the edge.** A region holds a cell when it contains the cell's anchor pixel, the
+leftmost pixel of its top row. The cells grow from nuclei found inside the tissue, so most cells are
+inside and their distance is positive. A cell that the boundary cuts has distance 0. A cell whose
+top row grew out of the tissue has its anchor outside. It has `inside` 0, distance 0 and
+no parent, and its centroid distance can be negative.
+
+After the scores the script prints one line. This one is from a synthetic picture of three cells:
+
+```
+tissue: 3 cells in 1 regions, distance to the edge mean 88.0 um, nearest 0.0 um
+```
+
+The first two figures count the cells with a parent, and the regions that are their parents. The
+mean and the nearest are of `relate/tissue.distance.um` over all cells. The script prints
+`tissue: no cells` when there is no cell.
+
+**Regions.** With `--roi`, the cells come only from the region given, but the tissue stage covers
+the whole slide. The distance is to the tissue edge, not to the edge of `--roi`.
+
+The rule is defined in the library's `docs/algorithms/relate.md`
+([relating objects to regions](../extern/slideio-processor/docs/algorithms/relate.md)).
+
 ## 4. Output
 
 Everything goes to `--out`, which is created if it is missing.
@@ -342,9 +391,9 @@ Everything goes to `--out`, which is created if it is missing.
 | File | Contents |
 |---|---|
 | `cells.geojson` | One polygon per cell in level-0 pixel coordinates. QuPath and slideio-view can import it. |
-| `cells.csv` | One row per cell with its measurements, among them `nucleus.plane.1.mean` (DAB) and the class in `classify/class`; with `--neighbour-radius-um` also the `neighbours/neighbours.*` columns ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
+| `cells.csv` | One row per cell with its measurements, among them `nucleus.plane.1.mean` (DAB) and the class in `classify/class`; with `--tissue-distance` also the `relate/tissue.*` columns ([section 3.7](#37-tissue-distance---tissue-distance)); with `--neighbour-radius-um` also the `neighbours/neighbours.*` columns ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 | `tissue.csv` | One row per tissue region, with its scores in `score/ki67.cells`, `.unclassified`, `.positive`, `.positivity`, `.h_score` and `.allred` (with `--prefix` in place of `ki67`) |
-| `ihc_pipeline.json` | The five stages, or six when the workspace holds a `neighbours` stage, and the exports as a pipeline file for `slideio-processor run` |
+| `ihc_pipeline.json` | The five stages, or up to seven when the workspace holds a `relate` or a `neighbours` stage, and the exports as a pipeline file for `slideio-processor run` |
 
 The columns of `tissue.csv` without `score/` (`ki67.cells` and so on) are empty. Positivity is a
 fraction from 0 to 1 in the file.
@@ -354,9 +403,9 @@ slides scanned at another resolution, and pass `--pixel-size-um` to `slideio-pro
 this script printed `(override)`.
 
 Console output of the first run looks like this (the numbers are illustrative). The stages
-`classify`, `score` and `neighbours` annotate objects and write none, so they report 0 objects
-written and the number they annotated: the cells for `classify` and `neighbours`, the tissue
-regions for `score`.
+`classify`, `score`, `relate` and `neighbours` annotate objects and write none, so they report 0
+objects written and the number they annotated: the cells for `classify`, `relate` and
+`neighbours`, the tissue regions for `score`. `relate` also writes the parent edges.
 
 ```
 pixel size: 0.25 um (from the slide)
@@ -377,6 +426,14 @@ positivity: 31.6%
 h_score: 52.6
 allred: 5
 wrote out/cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json
+```
+
+With `--tissue-distance` the output also holds these lines, the first after the `stage score` line
+and the second after the `allred` line. They are from a synthetic picture of three cells:
+
+```
+stage relate: 0 objects written, 3 objects annotated
+tissue: 3 cells in 1 regions, distance to the edge mean 88.0 um, nearest 0.0 um
 ```
 
 With `--neighbour-radius-um 10` the output also holds these lines, the first after the
@@ -436,9 +493,11 @@ the stages that depend on it.
 | `--cell-radius-um`, `--cell-growth`, `--cell-intensity-weight`, `--cell-intensity-ceiling` | `cells`, `classify`, `score` |
 | a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
+| `--tissue-distance` | `relate` |
 | `--neighbour-radius-um`, `--neighbour-class` | `neighbours` |
 
-With `--neighbour-radius-um`, `neighbours` also runs again whenever `cells` does.
+With `--tissue-distance`, `relate` also runs again whenever `cells` does. With
+`--neighbour-radius-um`, `neighbours` also runs again whenever `cells` does.
 
 When you remove `--neighbour-radius-um`, the workspace keeps the `neighbours` stage and `cells.csv`
 keeps its filled columns. The stage does not run without the option. It becomes stale when `cells`
@@ -449,6 +508,14 @@ script prints this to stderr:
 
 ```
 neighbours stage is stale: its figures in cells.csv are outdated or missing; pass --neighbour-radius-um to refresh them
+```
+
+When you remove `--tissue-distance`, the workspace keeps the `relate` stage in the same way, with
+its columns and parent edges. New cut-offs leave it up to date. It becomes stale when `cells` runs
+again, and the `relate/tissue.*` columns are then missing. The script then prints this to stderr:
+
+```
+relate stage is stale: its figures in cells.csv are outdated or missing; pass --tissue-distance to refresh them
 ```
 
 New cut-offs do not change the `cells` stage, with or without a membrane width. When you remove the
@@ -468,6 +535,7 @@ Use a separate workspace for each slide and scene.
 | A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight). No weight stops a cell whose nucleus lies directly against bare glass |
 | Cells barely larger than their nuclei in propagation mode | Dark or soft-edged nuclei, whose own stain is charged; otherwise a weight too large for the tissue | For dark or soft-edged nuclei `--cell-intensity-ceiling` at the cytoplasm's hematoxylin ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)); for the rest a lower `--cell-intensity-weight` |
 | `membrane.completeness` is 0 on cells with a visible ring | The band misses the ring because of the cell radius, or the threshold is too high | Check `--cell-radius-um` and `--membrane-threshold` ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
+| `relate stage is stale: ...` | The workspace keeps a `relate` stage from an earlier run, and `cells` ran again since | Pass `--tissue-distance` ([section 6](#6-workspace-and-re-runs)) |
 | `neighbours stage is stale: ...` | The workspace keeps a `neighbours` stage from an earlier run, and `cells` or `classify` ran again since | Pass `--neighbour-radius-um`, and `--neighbour-class` if you used it ([section 6](#6-workspace-and-re-runs)) |
 | Positivity differs from a reader's | Cut-offs not calibrated, or the wrong compartment | [Section 5](#5-choosing-the-cut-offs) |
 | `IHC scoring needs an RGB scene` | Grey or multichannel scene | Pick the brightfield scene with `--scene` |
@@ -493,6 +561,7 @@ Use a separate workspace for each slide and scene.
 | `--cell-intensity-ceiling` | none | With `propagation`, optional: hematoxylin optical density above which denser stain costs no more along the path; set it at the cytoplasm's typical value; any finite number; refused with `distance` |
 | `--membrane-width-um` | none | Width of the membrane band in µm; positive; at most 32 px after conversion, at least 1 px; with it `cytoplasm.*` exclude the band ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
 | `--membrane-threshold` | 0.15 | DAB optical density that a sector's mean must reach to count as stained, for `membrane.completeness`; any finite number; refused without `--membrane-width-um` |
+| `--tissue-distance` | off | Adds the `relate` stage: each cell's tissue region as its parent and its distance to the tissue edge ([section 3.7](#37-tissue-distance---tissue-distance)) |
 | `--neighbour-radius-um` | none | Radius in µm, edge to edge, within which a cell is a neighbour; positive; adds the `neighbours` stage ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 | `--neighbour-class` | all cells | One of `negative`, `weak`, `moderate`, `strong`: count only the cells of that class; refused without `--neighbour-radius-um` |
 | `--prefix` | `ki67` | Prefix of the score columns |

@@ -84,6 +84,8 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   class per cell, and positivity, H-score and Allred score per tissue region and for the slide.
   With `--membrane-width-um` it also measures a membrane band, which `--compartment membrane`
   grades, and records each cell's ring completeness.
+  With `--tissue-distance` it attaches each cell to its tissue region and records its distance to
+  the tissue edge.
   With `--neighbour-radius-um` it also counts, per cell, the cells (or with `--neighbour-class`
   the cells of one class) within that radius.
   The default cut-offs need calibrating per marker, scanner and protocol.
@@ -452,6 +454,13 @@ print(result.objects_annotated, result.objects_skipped)
   size is known. `label` with `labelled_by` keeps only one class of a `threshold_classes` stage,
   which `depends_on` must list. A pool `layer` other than the selected one must be in
   `reads_layers`.
+  `ObjectRule.relate` (`object.relate`) records `<prefix>.inside` per selected object and, when a
+  region of the layer `regions` is found, the signed `.distance` and `.centroidDistance` to its
+  boundary, positive inside, with `.um` twins when the pixel size is known. The region is the one
+  that holds the object, else the nearest. An object inside a region gets it as its parent unless
+  it has one or `assign_parent` is False. The regions layer must be in `reads_layers` and, to be a
+  parent, an ancestor of the selected layer. `ObjectQuery.attachment` selects objects with or
+  without a parent (`AttachmentFilter`).
   `ObjectRule(name, parameters)` spells any rule that `registered_rules()` lists; an unknown
   name fails when the stage runs.
 - **Dependencies.** A stage depends on the stages that write its selection's layer. Name a

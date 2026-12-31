@@ -1,7 +1,7 @@
 """IHC scoring of an H-DAB whole-slide image with slideio-processor.
 
-Runs five stages in one workspace, and a sixth with --neighbour-radius-um, all from the
-library's built-in operations:
+Runs five stages in one workspace, a sixth with --tissue-distance or --neighbour-radius-um
+and a seventh with both, all from the library's built-in operations:
 
   tissue    segment.tissue_detect at a coarse level, as in nucleus_segmentation.py
   nuclei    at full resolution, restricted to the tissue: the H&E chain of
@@ -18,6 +18,8 @@ library's built-in operations:
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
             each tissue region
+  relate    only with --tissue-distance. object.relate: each cell gets its tissue region as
+            its parent, and its signed distance to the tissue edge
   neighbours  only with --neighbour-radius-um. object.neighbours: how many cells lie within
             that radius of each cell, edge to edge, how many touch it and how far the nearest
             is; --neighbour-class counts only the cells of one class
@@ -74,6 +76,7 @@ NUCLEI = nucleus.NUCLEI
 CELLS = "cells"
 CLASSIFY = "classify"
 SCORE = "score"
+RELATE = "relate"
 NEIGHBOURS = "neighbours"
 CLASSES = ["negative", "weak", "moderate", "strong"]
 DEFAULT_CUTOFFS = (0.15, 0.4, 0.7)
@@ -149,6 +152,14 @@ def score_stage(prefix):
     return StageDefinition(SCORE, selects_objects=ObjectQuery(layer=TISSUE),
                            depends_on=(CLASSIFY,), reads_layers=(CELLS,),
                            object_rule=ObjectRule.score(CELLS, CLASSIFY, len(CLASSES), prefix))
+
+
+def relate_stage():
+    """Attaches each cell to its tissue region and records its distance to the region's boundary:
+    tissue.inside, and tissue.distance and .centroidDistance, positive inside. It depends on no
+    classifier, so new cut-offs leave it up to date."""
+    return StageDefinition(RELATE, selects_objects=ObjectQuery(layer=CELLS), reads_layers=(TISSUE,),
+                           object_rule=ObjectRule.relate(TISSUE, prefix="tissue"))
 
 
 def neighbours_stage(radius_px, label):
@@ -301,6 +312,10 @@ def build_parser():
                              "reach to count the ring as stained there, for "
                              "membrane.completeness; refused without --membrane-width-um "
                              f"(default {DEFAULT_MEMBRANE_THRESHOLD})")
+    parser.add_argument("--tissue-distance", action="store_true",
+                        help="attach each cell to its tissue region and record its distance to the "
+                             "tissue edge: the columns relate/tissue.inside, .distance.um and "
+                             ".centroidDistance.um of cells.csv (default: no relate stage)")
     parser.add_argument("--neighbour-radius-um", type=_positive,
                         help="radius in micrometres, measured edge to edge, within which another "
                              "cell counts as a neighbour; fills the columns "
@@ -370,6 +385,8 @@ def main(argv=None):
         classify_stage(args.compartment, args.cutoffs),
         score_stage(args.prefix),
     ]
+    if args.tissue_distance:
+        definitions.append(relate_stage())
     if args.neighbour_radius_um is not None:
         definitions.append(neighbours_stage(args.neighbour_radius_um / pixel_um,
                                             args.neighbour_class))
@@ -395,8 +412,12 @@ def main(argv=None):
             if definition.name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
                 print("no tissue found: the later stages read nothing outside the tissue regions; "
                       "check --pixel-size-um", file=sys.stderr, flush=True)
-        # An earlier run's neighbours stage stays declared. Its figures stay in the exports until
-        # the cells stage runs again.
+        # An earlier run's relate or neighbours stage stays declared. Its figures stay in the
+        # exports until the cells stage runs again.
+        if not args.tissue_distance and any(
+                info.name == RELATE and info.stale for info in ws.stages):
+            print("relate stage is stale: its figures in cells.csv are outdated or missing; "
+                  "pass --tissue-distance to refresh them", file=sys.stderr, flush=True)
         if args.neighbour_radius_um is None and any(
                 info.name == NEIGHBOURS and info.stale for info in ws.stages):
             print("neighbours stage is stale: its figures in cells.csv are outdated or missing; "
@@ -413,6 +434,17 @@ def main(argv=None):
             print(f"positivity: {scores['positivity']:.1%}")
             print(f"h_score: {scores['hScore']:.1f}")
             print(f"allred: {scores['allred']:g}")
+        if args.tissue_distance:
+            # Cells per tissue region through the parent edges, which cells.csv does not carry.
+            regions = ws.summarise(layer=CELLS, group_by="parent", include_ungrouped=False)["groups"]
+            group = ws.summarise(layer=CELLS, measurement="tissue.distance.um",
+                                 statistics=("mean", "min"), asserted_by=RELATE)["groups"][0]
+            if group["measured"] == 0:
+                print("tissue: no cells")
+            else:
+                print(f"tissue: {sum(r['count'] for r in regions)} cells in {len(regions)} regions, "
+                      f"distance to the edge mean {group['mean']:.1f} um, "
+                      f"nearest {group['min']:.1f} um")
         if args.neighbour_radius_um is not None:
             # A rule's figures are read by the stage that asserted them; ws.summary has only the
             # measurements of the stage that wrote the cells.

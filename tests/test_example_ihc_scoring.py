@@ -3,6 +3,7 @@ import csv
 import importlib.util
 import json
 import os
+import re
 
 import pytest
 import slideio
@@ -759,3 +760,94 @@ def test_stale_neighbours_warn_after_the_cells_rerun(example, ring_slide, tmp_pa
     cells = _ring_cells(example, ring_slide, tmp_path, "--cell-radius-um", "10")
     assert _STALE_NEIGHBOURS in capsys.readouterr().err
     assert [cell["count"] for cell in cells.values()] == [None, None, None]
+
+
+def test_relate_stage_definition(example):
+    stage = example.relate_stage()
+    assert stage.selects_objects.layer == "cells" and stage.reads_layers == ("tissue",)
+    assert stage.depends_on == ()
+    assert stage.object_rule.to_dict()["parameters"] == {
+        "regions": "tissue", "classMeasurement": "class", "prefix": "tissue", "assignParent": True}
+
+
+def _gap_tissue(example, slide, tmp_path, *more):
+    """The relate figures of the cells of A, B and C by name, None where cells.csv has no such
+    column or an empty field."""
+    example.main(_argv(slide, tmp_path, "--cell-radius-um", str(_GAP_RADIUS), *more))
+    with open(tmp_path / "out" / "cells.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+    assert len(rows) == 3
+
+    def tissue(row, name):
+        text = row.get(f"relate/tissue.{name}", "")
+        return float(text) if text else None
+
+    cells = {}
+    for name, (cx, cy) in _GAP_NUCLEI.items():
+        # the pixel size is 1 um, so centroid.x.um is in pixels
+        row = min(rows, key=lambda r: (float(r["centroid.x.um"]) - cx) ** 2
+                  + (float(r["centroid.y.um"]) - cy) ** 2)
+        cells[name] = {"inside": tissue(row, "inside"),
+                       "distance": tissue(row, "distance.um"),
+                       "centroid_distance": tissue(row, "centroidDistance.um")}
+    return cells
+
+
+def _pipeline_stages(tmp_path):
+    with open(tmp_path / "out" / "ihc_pipeline.json", encoding="utf-8") as f:
+        return [stage["stage"] for stage in json.load(f)["stages"]]
+
+
+def test_tissue_distance_measures_the_edge(example, gap_slide, tmp_path, capsys):
+    cells = _gap_tissue(example, gap_slide, tmp_path)
+    assert "relate/" not in (tmp_path / "out" / "cells.csv").read_text(encoding="utf-8")
+    assert "relate" not in _pipeline_stages(tmp_path)
+    assert not any(line.startswith("tissue: ") for line in capsys.readouterr().out.splitlines())
+
+    cells = _gap_tissue(example, gap_slide, tmp_path, "--tissue-distance")
+    assert [cell["inside"] for cell in cells.values()] == [1, 1, 1]
+    distances = [cell["distance"] for cell in cells.values()]
+    assert all(distance >= 0 for distance in distances)
+    # A's cell grows 12 px from x = 55 to x = 43, across the tissue edge at x = 50: distance 0.
+    # B and C are nearest the bottom edge, y = 550 as a pixel boundary: their nuclei end at y = 406
+    # (pixel 405), the cells 12 px further at 418, so 550 - 418 = 132.
+    assert distances == pytest.approx([0, 132, 132], abs=3)
+    assert distances[0] <= min(distances[1:]) - 100
+    for cell in cells.values():
+        assert cell["centroid_distance"] > cell["distance"]
+    out = capsys.readouterr().out.splitlines()
+    assert any(re.match(r"^tissue: 3 cells in 1 regions, distance to the edge mean \d+\.\d um, "
+                        r"nearest \d+\.\d um$", line) for line in out)
+    assert "stage relate: 0 objects written, 3 objects annotated" in out
+    assert _pipeline_stages(tmp_path)[-1] == "relate"
+
+
+def test_tissue_distance_with_no_tissue(example, tmp_path, capsys):
+    from PIL import Image
+
+    slide = tmp_path / "white.png"
+    Image.new("RGB", (600, 600), (255, 255, 255)).save(slide)
+    example.main(_argv(slide, tmp_path, "--tissue-distance"))
+    captured = capsys.readouterr()
+    assert "no tissue found" in captured.err
+    assert "tissue: no cells" in captured.out.splitlines()
+
+
+_STALE_RELATE = ("relate stage is stale: its figures in cells.csv are outdated or missing; "
+                 "pass --tissue-distance to refresh them")
+
+
+def test_stale_relate_warns_without_the_flag(example, gap_slide, tmp_path, capsys):
+    def run(*more):
+        capsys.readouterr()
+        cells = _gap_tissue(example, gap_slide, tmp_path, *more)
+        return cells, capsys.readouterr().err
+
+    with_flag, err = run("--tissue-distance")
+    assert _STALE_RELATE not in err
+    kept, err = run()
+    assert _STALE_RELATE not in err and kept == with_flag
+    # Another cell radius replaces the cells, and the figures recorded on them go with them.
+    cells, err = run("--cell-radius-um", "10")
+    assert _STALE_RELATE in err
+    assert all(value is None for cell in cells.values() for value in cell.values())

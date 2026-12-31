@@ -256,13 +256,17 @@ def _regions_above_nuclei(blob_slide, tmp_path):
     path = write_geojson(tmp_path / "regions.geojson",
                          [square(0, 0, 200), square(200, 0, 200), square(0, 200, 400)])
     ws = Workspace.create(tmp_path / "relate_ws", blob_slide, pixel_size_um=1.0)
-    ws.declare_layer("regions")
-    ws.declare_layer("nuclei", parent="regions")
-    ws.declare_stage(StageDefinition("regions", None, writes_layers=("regions",),
-                                     imports_file=(ImportKind.GEOJSON, path)))
-    ws.declare_stage(nuclei_definition())
-    ws.run_stage("regions")
-    ws.run_stage("nuclei")
+    try:
+        ws.declare_layer("regions")
+        ws.declare_layer("nuclei", parent="regions")
+        ws.declare_stage(StageDefinition("regions", None, writes_layers=("regions",),
+                                         imports_file=(ImportKind.GEOJSON, path)))
+        ws.declare_stage(nuclei_definition())
+        ws.run_stage("regions")
+        ws.run_stage("nuclei")
+    except BaseException:
+        ws.close()
+        raise
     return ws
 
 
@@ -326,7 +330,7 @@ def test_relate_refuses_the_selections_own_layer(blob_slide, tmp_path):
                                          reads_layers=("nuclei",), object_rule=ObjectRule.relate("nuclei")))
         # StageError: stage "relate" cannot run: object.relate: parameter 'regions' names layer
         # "nuclei", which is the layer the stage selects; stage: relate
-        with pytest.raises((StageError, InvalidArgumentError), match="nuclei"):
+        with pytest.raises((StageError, InvalidArgumentError), match="is the layer the stage selects"):
             ws.run_stage("relate")
 
 
