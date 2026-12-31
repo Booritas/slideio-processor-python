@@ -11,7 +11,8 @@ Runs five stages in one workspace, all from the library's built-in operations:
             --cell-growth propagation takes the cheapest path over the hematoxylin plane, so
             that with a sufficient --cell-intensity-weight the border between two neighbours
             falls on a pale line; --cell-intensity-ceiling keeps the soft edge of a dark
-            nucleus from holding its cell back
+            nucleus from holding its cell back; --membrane-width-um also measures a band of
+            that width inside the cell's edge, the membrane, and how much of its ring is stained
   classify  object.threshold_classes: each cell is negative, weak, moderate or strong by the
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
@@ -71,7 +72,10 @@ CLASSIFY = "classify"
 SCORE = "score"
 CLASSES = ["negative", "weak", "moderate", "strong"]
 DEFAULT_CUTOFFS = (0.15, 0.4, 0.7)
-COMPARTMENTS = ("nucleus", "cytoplasm", "cell")
+COMPARTMENTS = ("nucleus", "cytoplasm", "cell", "membrane")
+MAX_MEMBRANE_WIDTH_PX = 32  # the library's limit for membraneWidthPx
+# Not the first of --cutoffs: new cut-offs would then run the cells stage again.
+DEFAULT_MEMBRANE_THRESHOLD = 0.15
 GROWTH_MODES = ("distance", "propagation")
 # The standard measurements and PlaneMean, which records <compartment>.plane.<i>.mean.
 CELL_MEASUREMENTS = ("Area,Perimeter,Centroid,BoundingBox,IntensityMean,IntensityStdDev,"
@@ -94,8 +98,18 @@ def nuclei_stage(roi, pixel_um, args, threshold):
     return StageDefinition(NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=TISSUE)
 
 
+def membrane_width_px(width_um, pixel_um):
+    """The width of the membrane band in pixels, at least 1. ValueError above the limit."""
+    width_px = max(1, round(width_um / pixel_um))
+    if width_px > MAX_MEMBRANE_WIDTH_PX:
+        raise ValueError(f"--membrane-width-um {width_um:g} is {width_px} px at {pixel_um:g} um "
+                         f"per pixel; the limit is {MAX_MEMBRANE_WIDTH_PX} px")
+    return width_px
+
+
 def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um, growth="distance",
-                intensity_weight=None, intensity_ceiling=None):
+                intensity_weight=None, intensity_ceiling=None, membrane_width_px=None,
+                membrane_threshold=None):
     parameters = dict(
         nuclei=NUCLEI, radiusPx=max(1, round(cell_radius_um / pixel_um)),
         # A nucleus above this gets no cell; the nuclei stage keeps none wider.
@@ -106,6 +120,12 @@ def cells_stage(roi, pixel_um, cell_radius_um, max_nucleus_size_um, growth="dist
         parameters.update(growth="Propagation", intensityWeight=intensity_weight)
         if intensity_ceiling is not None:
             parameters.update(intensityCeiling=intensity_ceiling)
+    # No width adds no key either. Plane 1 of the deconvolution is DAB.
+    if membrane_width_px is not None:
+        if membrane_threshold is None:
+            membrane_threshold = DEFAULT_MEMBRANE_THRESHOLD
+        parameters.update(membraneWidthPx=membrane_width_px, membranePlane=1,
+                          membraneThreshold=membrane_threshold)
     spec = (PipelineSpec(analysis_level=0, roi=roi)
             .add("pixel.stain_deconvolution", **DECONVOLUTION)
             .add("segment.expand_cells", **parameters))
@@ -183,6 +203,17 @@ def check_growth(args, parser):
                      "(hematoxylin optical density)")
 
 
+def check_membrane(args, parser):
+    """Refuses the membrane compartment, and a membrane threshold, without a width."""
+    if args.membrane_width_um is not None:
+        return
+    if args.compartment == "membrane":
+        parser.error("--membrane-width-um is required with --compartment membrane (micrometres)")
+    if args.membrane_threshold is not None:
+        parser.error("--membrane-threshold applies only with --membrane-width-um "
+                     "(DAB optical density)")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("slide", help="H-DAB stained brightfield (RGB) slide file")
@@ -202,7 +233,8 @@ def build_parser():
                         help="three DAB optical-density cut-offs a,b,c between negative, weak, "
                              "moderate and strong (default 0.15,0.4,0.7)")
     parser.add_argument("--compartment", choices=COMPARTMENTS, default="nucleus",
-                        help="where the DAB is read (default %(default)s)")
+                        help="where the DAB is read: nucleus, cytoplasm, cell or membrane; "
+                             "membrane needs --membrane-width-um (default %(default)s)")
     parser.add_argument("--cell-radius-um", type=_positive, default=3.0,
                         help="how far a cell reaches beyond its nucleus (default %(default)s um)")
     parser.add_argument("--cell-growth", choices=GROWTH_MODES, default="distance",
@@ -230,6 +262,17 @@ def build_parser():
                              "its cell back; cytoplasm.plane.0.mean of a distance run is a rough "
                              "guide that reads high around soft dark nuclei; too low a value "
                              "takes contrast from the gaps (see ihc_scoring.md, section 3.4)")
+    parser.add_argument("--membrane-width-um", type=_positive,
+                        help="width in micrometres of the membrane, a band inside the cell's "
+                             "edge; about the membrane's thickness on the slide, 1 to 32 pixels "
+                             "after conversion; with it the cytoplasm excludes the band and "
+                             "cells.csv carries membrane.* and membrane.completeness (default: "
+                             "no membrane)")
+    parser.add_argument("--membrane-threshold", type=_ceiling,
+                        help="DAB optical density that the mean of a sector of the membrane must "
+                             "reach to count the ring as stained there, for "
+                             "membrane.completeness; used only with --membrane-width-um "
+                             f"(default {DEFAULT_MEMBRANE_THRESHOLD})")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
@@ -255,6 +298,7 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     check_growth(args, parser)
+    check_membrane(args, parser)
 
     slide = slideio.open_slide(args.slide, args.driver or nucleus.driver_for(args.slide))
     scene = slide.get_scene(args.scene)
@@ -266,6 +310,13 @@ def main(argv=None):
     pixel_um, override = resolve_pixel_size(args, scene)
     print(f"pixel size: {pixel_um:g} um ({'override' if override is not None else 'from the slide'})",
           flush=True)
+    membrane_px = None
+    if args.membrane_width_um is not None:
+        try:
+            membrane_px = membrane_width_px(args.membrane_width_um, pixel_um)
+        except ValueError as e:
+            parser.error(str(e))
+        print(f"membrane: {membrane_px} px", flush=True)
 
     nuclei_args = nucleus_arguments(args)
     threshold = nucleus.resolve_threshold(nuclei_args, "brightfield",
@@ -276,7 +327,8 @@ def main(argv=None):
         nucleus.tissue_stage(nucleus.coarse_level(scene, 32.0), "brightfield", tissue_minimum),
         nuclei_stage(roi, pixel_um, nuclei_args, threshold),
         cells_stage(roi, pixel_um, args.cell_radius_um, nuclei_args.max_nucleus_size_um,
-                    args.cell_growth, args.cell_intensity_weight, args.cell_intensity_ceiling),
+                    args.cell_growth, args.cell_intensity_weight, args.cell_intensity_ceiling,
+                    membrane_px, args.membrane_threshold),
         classify_stage(args.compartment, args.cutoffs),
         score_stage(args.prefix),
     ]

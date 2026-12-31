@@ -127,10 +127,11 @@ def test_refuses_a_non_rgb_scene(example, tmp_path):
     assert not (tmp_path / "ws").exists()
 
 
-def _expand_cells(example, args, pixel_um=1.0):
+def _expand_cells(example, args, pixel_um=1.0, membrane_width_px=None, membrane_threshold=None):
     stage = example.cells_stage(None, pixel_um, args.cell_radius_um, 15.0,
                                 args.cell_growth, args.cell_intensity_weight,
-                                args.cell_intensity_ceiling)
+                                args.cell_intensity_ceiling, membrane_width_px=membrane_width_px,
+                                membrane_threshold=membrane_threshold)
     return dict(stage.pipeline.operations)["segment.expand_cells"]
 
 
@@ -189,6 +190,64 @@ def test_growth_options_refused(example, capsys, argv, message):
     with pytest.raises(SystemExit) as e:
         example.main(["slide.svs", "--workspace", "ws", "--out", "out", *argv])
     assert e.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_membrane_width_carries_the_three_keys(example, parse):
+    args = parse("--membrane-width-um", "1")
+    p = _expand_cells(example, args, membrane_width_px=4, membrane_threshold=args.membrane_threshold)
+    assert p["membraneWidthPx"] == 4 and p["membranePlane"] == 1
+    assert p["membraneThreshold"] == 0.15  # the default, not --cutoffs[0]
+    args = parse("--membrane-width-um", "1", "--membrane-threshold", "0.3", "--cutoffs", "0.2,0.4,0.7")
+    p = _expand_cells(example, args, membrane_width_px=4, membrane_threshold=args.membrane_threshold)
+    assert p["membraneThreshold"] == 0.3
+    args = parse("--membrane-width-um", "1", "--membrane-threshold", "0")
+    p = _expand_cells(example, args, membrane_width_px=4, membrane_threshold=args.membrane_threshold)
+    assert p["membraneThreshold"] == 0.0  # 0 is a threshold, not a missing one
+
+
+def test_no_width_sends_no_membrane_key(example, parse):
+    p = _expand_cells(example, parse())
+    assert not {"membraneWidthPx", "membranePlane", "membraneThreshold"} & p.keys()
+
+
+def test_membrane_width_px(example):
+    assert example.membrane_width_px(1.0, 0.25) == 4
+    assert example.membrane_width_px(0.1, 1.0) == 1     # never below 1
+    assert example.membrane_width_px(8.0, 0.25) == 32   # the limit itself passes
+    with pytest.raises(ValueError, match=r"--membrane-width-um 10 is 40 px at 0\.25 um per pixel; the limit is 32 px"):
+        example.membrane_width_px(10.0, 0.25)
+
+
+def test_membrane_compartment_grades_the_band(example):
+    stage = example.classify_stage("membrane", [0.15, 0.4, 0.7])
+    assert stage.object_rule.parameters["measurement"] == "membrane.plane.1.mean"
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["--compartment", "membrane"],
+     "--membrane-width-um is required with --compartment membrane (micrometres)"),
+    # the default's own value, given explicitly
+    (["--membrane-threshold", "0.15"],
+     "--membrane-threshold applies only with --membrane-width-um (DAB optical density)"),
+    (["--membrane-threshold", "0"],
+     "--membrane-threshold applies only with --membrane-width-um (DAB optical density)"),
+    (["--membrane-width-um", "0"], "must be positive and finite"),
+    (["--membrane-width-um", "nan"], "must be positive and finite"),
+    (["--membrane-width-um", "1", "--membrane-threshold", "nan"], "must be finite"),
+])
+def test_membrane_options_refused(example, capsys, argv, message):
+    with pytest.raises(SystemExit) as e:
+        example.main(["slide.svs", "--workspace", "ws", "--out", "out", *argv])
+    assert e.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_refuses_a_membrane_over_the_limit(example, gap_slide, tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        example.main(_argv(gap_slide, tmp_path, "--membrane-width-um", "40"))
+    assert e.value.code == 2
+    assert ("--membrane-width-um 40 is 40 px at 1 um per pixel; the limit is 32 px"
+            in capsys.readouterr().err)
+    assert not (tmp_path / "ws").exists()
 
 
 _GAP_NUCLEI = {"A": (60, 150), "B": (300, 400), "C": (326, 400)}
