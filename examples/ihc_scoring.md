@@ -267,7 +267,8 @@ A is not `strong`, because 120 of its 300 band pixels are plain tissue.
 
 **Choosing the radius.** The band lies inside the edge of the grown cell. A neighbour sets that
 edge, or `--cell-radius-um` does. With `propagation` a change in hematoxylin can also stop the cell
-earlier. Set the radius so that the cell reaches the visible membrane, and check the outlines in
+earlier. The radius counts from the nucleus's edge, not its centre: a nucleus of radius about 5 px
+with a radius of 12 px reaches about 17 px from the centre. Set the radius so that the cell reaches the visible membrane, and check the outlines in
 `cells.geojson` against the stain. A complete ring inside or outside the band can score 0, like no
 ring. On a synthetic slide like the one above, a full ring 9 to 11 px from the centre of the nucleus
 scored 0 and was `negative` with `--cell-radius-um 12` and `--membrane-width-um 3`. The band lies
