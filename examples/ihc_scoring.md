@@ -209,7 +209,9 @@ a ceiling and with `--cell-intensity-ceiling 0.051`, the tissue's own value:
 - On the soft slide `cytoplasm.plane.0.mean` of the distance run is 0.071 to 0.081, not 0.051. With
   its median, 0.078, as the ceiling, A has 578 at 117 and 371 at 234.
 
-**How to choose.** Compare settings on `cells.geojson` over the same region of the slide.
+**How to choose.** Compare settings on `cells.geojson` over the same region of the slide. Tune the
+growth without `--membrane-width-um`, or with the same width in every run. With a width, the
+`cytoplasm.*` measurements exclude the band.
 
 1. Keep `distance` unless cells visibly reach into glass or across gaps.
 2. Read the cytoplasm's hematoxylin from `cytoplasm.plane.0.mean` in `cells.csv` of a distance run.
@@ -236,8 +238,9 @@ python examples/ihc_scoring.py slide.svs --workspace ws --out out \
 **The band.** The width is converted to whole pixels, W, at least 1, and the script prints it as
 `membrane: <n> px`. A pixel of a cell outside its nucleus is membrane when the centre of some
 pixel that is not the cell's lies within W + 1/2 pixels of its own. Every such pixel counts: a
-neighbouring cell, ground beyond the radius or outside the tissue, a gap or a hole. A cell cut by
-the tissue outline therefore has membrane along the cut. The band is the rim of the cell as it was
+neighbouring cell, ground that the cell did not grow into, a hole in the cell or the edge of the
+slide. The tissue outline does not cut a cell. By distance, a cell at the tissue edge can reach
+into the glass, and its band there reads as unstained. The band is the rim of the cell as it was
 grown, not a detected membrane. `cells.csv` carries `membrane.area`, `membrane.plane.0.mean`
 (hematoxylin), `membrane.plane.1.mean` (DAB) and `membrane.completeness`.
 
@@ -245,7 +248,8 @@ grown, not a detected membrane. `cells.csv` carries `membrane.area`, `membrane.p
 sector counts as stained when its mean DAB reaches `--membrane-threshold`.
 `membrane.completeness` is the share of stained sectors among those that hold band pixels, from 0
 to 1. It is 0 for a band where no sector reaches the threshold. It is empty for a cell with no
-band pixel.
+band pixel. Such a cell also has no `membrane.plane.1.mean`. With `--compartment membrane` it gets
+no class. It counts in `score/ki67.unclassified` and not in the positivity.
 
 **Worked example.** A synthetic, noise-free slide with 1 µm pixels holds three nuclei, all brown.
 A has a full DAB ring around it, B a half ring and C none. Each ring lies at the edge of the cell
@@ -261,10 +265,18 @@ cytoplasm. The classes are those of `--compartment membrane` with the default cu
 
 A is not `strong`, because 120 of its 300 band pixels are plain tissue.
 
+**Choosing the radius.** The band lies inside the edge of the grown cell. A neighbour sets that
+edge, or `--cell-radius-um` does. With `propagation` a change in hematoxylin can also stop the cell
+earlier. Set the radius so that the cell reaches the visible membrane, and check the outlines in
+`cells.geojson` against the stain. A complete ring inside or outside the band can score 0, like no
+ring. On a synthetic slide like the one above, a full ring 9 to 11 px from the centre of the nucleus
+scored 0 and was `negative` with `--cell-radius-um 12` and `--membrane-width-um 3`. The band lies
+about 15 to 17 px from the centre there.
+
 **Choosing the width.** Set it at the membrane's thickness on the slide, about 0.5 to 1 µm. That
 is 2 to 4 px at 0.25 µm per pixel. A wider band takes in cytoplasm and dilutes the stain. A band
-wider than the cytoplasm leaves none: `cytoplasm.area` is 0. The limit is 32 px, and the script
-refuses a width above it.
+wider than the cytoplasm leaves none: `cytoplasm.area` is 0. With `--compartment cytoplasm` such a
+cell gets no class. The limit is 32 px, and the script refuses a width above it.
 
 **Choosing the threshold.** Set `--membrane-threshold` between the DAB of the membrane in negative
 and in positive cells. `membrane.plane.1.mean` in `cells.csv` gives both. Do not set it at the
@@ -368,9 +380,8 @@ the stages that depend on it.
 | a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
 
-A new `--membrane-width-um` or `--membrane-threshold` changes the `cells` stage. New cut-offs
-still do not. When you remove the width, `cells.csv` of the same workspace keeps the `membrane.*`
-columns, with empty fields.
+New cut-offs do not change the `cells` stage, with or without a membrane width. When you remove the
+width, `cells.csv` of the same workspace keeps the `membrane.*` columns, with empty fields.
 
 Use a separate workspace for each slide and scene.
 
@@ -385,6 +396,7 @@ Use a separate workspace for each slide and scene.
 | Large nuclei missing | Nuclei wider than 15 um are removed by the chain | No option here; see `--max-nucleus-size-um` of `nucleus_segmentation.py` |
 | A cell reaches into unstained tissue or across a gap | Growth by distance does not look at the tissue | `--cell-growth propagation` with a weight from [section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight). No weight stops a cell whose nucleus lies directly against bare glass |
 | Cells barely larger than their nuclei in propagation mode | Dark or soft-edged nuclei, whose own stain is charged; otherwise a weight too large for the tissue | For dark or soft-edged nuclei `--cell-intensity-ceiling` at the cytoplasm's hematoxylin ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)); for the rest a lower `--cell-intensity-weight` |
+| `membrane.completeness` is 0 on cells with a visible ring | The band misses the ring because of the cell radius, or the threshold is too high | Check `--cell-radius-um` and `--membrane-threshold` ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
 | Positivity differs from a reader's | Cut-offs not calibrated, or the wrong compartment | [Section 5](#5-choosing-the-cut-offs) |
 | `IHC scoring needs an RGB scene` | Grey or multichannel scene | Pick the brightfield scene with `--scene` |
 | `cannot tell the SlideIO driver` | Unknown file extension | `--driver <SlideIO driver>` |

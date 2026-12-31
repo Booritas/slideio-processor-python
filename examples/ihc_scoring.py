@@ -279,7 +279,7 @@ def build_parser():
     parser.add_argument("--membrane-threshold", type=_dab_threshold,
                         help="DAB optical density that the mean of a sector of the membrane must "
                              "reach to count the ring as stained there, for "
-                             "membrane.completeness; used only with --membrane-width-um "
+                             "membrane.completeness; refused without --membrane-width-um "
                              f"(default {DEFAULT_MEMBRANE_THRESHOLD})")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
