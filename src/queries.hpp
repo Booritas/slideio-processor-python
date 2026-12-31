@@ -20,7 +20,7 @@ namespace py = pybind11;
 
 // A query by names, as Python passes it (objects.py ObjectQuery._native): (layer, stage,
 // intersecting, within rings, within predicate, label, at_least pairs, at_most pairs,
-// include_in_flight, limit).
+// include_in_flight, limit, attachment).
 struct QueryArgs {
     std::optional<std::string> layer;
     std::optional<std::string> stage;
@@ -32,6 +32,7 @@ struct QueryArgs {
     std::vector<std::pair<std::string, double>> atMost;
     bool includeInFlight = false;
     std::optional<int64_t> limit;
+    int32_t attachment = 0; // slideio::processor::AttachmentFilter; 0 is Any
 };
 
 // Reads the tuple. Call with the GIL held (the polygon is built from numpy arrays).

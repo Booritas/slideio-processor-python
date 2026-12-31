@@ -7,6 +7,7 @@ import time
 import numpy
 import pytest
 from slideio_processor import (
+    AttachmentFilter,
     InvalidArgumentError,
     IoError,
     LogLevel,
@@ -335,3 +336,27 @@ def test_anchor_inside_predicate(nuclei_workspace):
     assert ws.count(layer="nuclei", within=within, within_predicate=SpatialPredicate.ANCHOR_INSIDE) == 1
     assert ws.count(layer="nuclei", within=within, within_predicate=SpatialPredicate.CONTAINED_BY) == 0
     assert ws.count(layer="nuclei", within=within, within_predicate=SpatialPredicate.INTERSECTS) == 1
+
+
+def test_attachment_filter_is_checked():
+    assert ObjectQuery().attachment is AttachmentFilter.ANY
+    assert ObjectQuery(attachment=1).attachment is AttachmentFilter.ATTACHED_ONLY
+    for value in (3, "attached"):
+        with pytest.raises(InvalidArgumentError, match="^ObjectQuery: attachment must be an AttachmentFilter"):
+            ObjectQuery(attachment=value)
+
+
+def test_attachment_filter_in_hash_and_equality():
+    attached = ObjectQuery(layer="nuclei", attachment=AttachmentFilter.ATTACHED_ONLY)
+    unattached = ObjectQuery(layer="nuclei", attachment=AttachmentFilter.UNATTACHED_ONLY)
+    assert attached != unattached
+    assert hash(attached) != hash(unattached)
+    assert attached == ObjectQuery(layer="nuclei", attachment=1)
+    assert hash(attached) == hash(ObjectQuery(layer="nuclei", attachment=1))
+
+
+def test_unattached_only_on_a_layer_without_edges(nuclei_workspace):
+    ws = nuclei_workspace
+    assert ws.count(layer="nuclei", attachment=AttachmentFilter.UNATTACHED_ONLY) == 9
+    assert ws.count(layer="nuclei", attachment=AttachmentFilter.ATTACHED_ONLY) == 0
+    assert ws.count(layer="nuclei", attachment=AttachmentFilter.ANY) == 9

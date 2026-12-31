@@ -6,6 +6,7 @@ from fractions import Fraction
 import pytest
 
 from slideio_processor import (
+    AttachmentFilter,
     ImportKind,
     InvalidArgumentError,
     ObjectQuery,
@@ -288,9 +289,14 @@ def test_relate_attaches_and_measures(blob_slide, tmp_path):
         ws.declare_stage(_relate())
         result = ws.run_stage("relate")
         assert (result.objects_written, result.objects_annotated, result.objects_skipped) == (0, 9, 0)
-        # Task 2: count(attachment=AttachmentFilter.ATTACHED_ONLY) == 6 belongs here.
         # (0,0)-(200,200) holds 1 disc; (200,0)-(400,200) 1; (0,200)-(400,600) 4; x = 500 none.
         assert _by_parent(ws) == ([1, 1, 4], [3])
+        assert ws.count(layer="nuclei", attachment=AttachmentFilter.ATTACHED_ONLY) == 6
+        assert ws.count(layer="nuclei", attachment=AttachmentFilter.UNATTACHED_ONLY) == 3
+        # The three without a parent are the discs at x = 500, whose boxes start at 460.
+        right = {r.id for r in ws.objects(layer="nuclei") if r.bbox[0] >= 460}
+        unattached = [r.id for r in ws.objects(layer="nuclei", attachment=AttachmentFilter.UNATTACHED_ONLY)]
+        assert len(unattached) == 3 and set(unattached) == right
         assert _figure(ws, "region.inside", "sum")["sum"] == 6
         # Outline to edge: 100 px to the centre less the radius 40, +60 inside and -60 outside;
         # the rasterised disc's outline is within a pixel of the drawn circle.

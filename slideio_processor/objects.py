@@ -35,6 +35,16 @@ class SpatialPredicate(enum.IntEnum):
     ANCHOR_INSIDE = 2
 
 
+class AttachmentFilter(enum.IntEnum):
+    """Which objects an ObjectQuery admits by their parent: ANY admits every object;
+    ATTACHED_ONLY one that has a parent through a visible parent edge; UNATTACHED_ONLY one
+    that has none."""
+
+    ANY = 0
+    ATTACHED_ONLY = 1
+    UNATTACHED_ONLY = 2
+
+
 def _optional_name(value, what):
     if value is None:
         return None
@@ -86,7 +96,8 @@ class ObjectQuery:
     at_least and at_most bound measurements by name: an object without the measurement fails
     the bound. By default only objects of completed stages are seen; include_in_flight also
     shows those of a stage still running. limit caps the number of objects, after every other
-    filter. Objects come in ascending id order, by layer and then by anchor.
+    filter. attachment keeps only objects with a parent, or only those without one. Objects
+    come in ascending id order, by layer and then by anchor.
     """
 
     layer: Optional[str] = None
@@ -99,6 +110,7 @@ class ObjectQuery:
     at_most: Mapping[str, float] = dataclasses.field(default_factory=dict)
     include_in_flight: bool = False
     limit: Optional[int] = None
+    attachment: AttachmentFilter = AttachmentFilter.ANY
 
     def __post_init__(self):
         put = object.__setattr__
@@ -127,18 +139,24 @@ class ObjectQuery:
             if not 0 <= int(self.limit) <= _INT64_MAX:
                 raise InvalidArgumentError(f"ObjectQuery: limit must be from 0 to {_INT64_MAX}, got {self.limit!r}")
             put(self, "limit", int(self.limit))
+        try:
+            put(self, "attachment", AttachmentFilter(self.attachment))
+        except (ValueError, TypeError):
+            raise InvalidArgumentError(
+                f"ObjectQuery: attachment must be an AttachmentFilter, got {self.attachment!r}") from None
 
     def __hash__(self):
         return hash((self.layer, self.stage, self.intersecting, self.within, self.within_predicate, self.label,
                      tuple(sorted(self.at_least.items())), tuple(sorted(self.at_most.items())),
-                     self.include_in_flight, self.limit))
+                     self.include_in_flight, self.limit, self.attachment))
 
     def _native(self):
         within = None
         if self.within is not None:
             within = [(numpy.array(points, dtype=numpy.int64), hole) for points, hole in self.within]
         return (self.layer, self.stage, self.intersecting, within, int(self.within_predicate), self.label,
-                list(self.at_least.items()), list(self.at_most.items()), self.include_in_flight, self.limit)
+                list(self.at_least.items()), list(self.at_most.items()), self.include_in_flight, self.limit,
+                int(self.attachment))
 
 
 _FILTERS = frozenset(field.name for field in dataclasses.fields(ObjectQuery))

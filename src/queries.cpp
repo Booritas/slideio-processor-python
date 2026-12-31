@@ -24,7 +24,7 @@ namespace {
 } // namespace
 
 QueryArgs queryArgsOf(const py::tuple& t) {
-    if (t.size() != 10) refuse("a query must be a 10-tuple");
+    if (t.size() != 11) refuse("a query must be an 11-tuple");
     QueryArgs a;
     a.layer = t[0].cast<std::optional<std::string>>();
     a.stage = t[1].cast<std::optional<std::string>>();
@@ -59,6 +59,7 @@ QueryArgs queryArgsOf(const py::tuple& t) {
     a.atMost = t[7].cast<std::vector<std::pair<std::string, double>>>();
     a.includeInFlight = t[8].cast<bool>();
     a.limit = t[9].cast<std::optional<int64_t>>();
+    a.attachment = t[10].cast<int32_t>();
     return a;
 }
 
@@ -85,6 +86,7 @@ sp::ObjectQuery buildQuery(sp::Workspace& workspace, const QueryArgs& a) {
     for (const auto& [name, value] : a.atMost) q.measurementAtMost(name.c_str(), value);
     if (a.includeInFlight) q.visibility(sp::StageVisibility::IncludeInFlight);
     if (a.limit) q.limit(*a.limit);
+    if (a.attachment != 0) q.attachment(static_cast<sp::AttachmentFilter>(a.attachment));
     return q;
 }
 

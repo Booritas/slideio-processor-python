@@ -19,6 +19,7 @@ from .errors import (  # noqa: E402  (after the native module is loaded)
     UnsupportedDataTypeError,
 )
 from .objects import (  # noqa: E402
+    AttachmentFilter,
     MeasurementSummary,
     ObjectBatch,
     ObjectQuery,
@@ -74,5 +75,6 @@ __all__ = [
     "Workspace", "Layer", "LayerKind", "Raster", "StageRunResult",
     "PipelineSpec", "RefineAction", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",
     "ImportKind", "ImportPolicy", "ObjectRule",
-    "ObjectQuery", "SpatialPredicate", "ObjectRecord", "ObjectBatch", "MeasurementSummary", "ResultSummary",
+    "ObjectQuery", "SpatialPredicate", "AttachmentFilter", "ObjectRecord", "ObjectBatch", "MeasurementSummary",
+    "ResultSummary",
 ]
