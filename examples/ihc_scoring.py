@@ -178,15 +178,23 @@ def _weight(text):
     return value
 
 
-def _ceiling(text):
+def _optical_density(text, stain):
     try:
         value = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
     if not math.isfinite(value):
         raise argparse.ArgumentTypeError(
-            f"must be finite, in hematoxylin optical density, got {text}")
+            f"must be finite, in {stain} optical density, got {text}")
     return value
+
+
+def _ceiling(text):
+    return _optical_density(text, "hematoxylin")
+
+
+def _dab_threshold(text):
+    return _optical_density(text, "DAB")
 
 
 def check_growth(args, parser):
@@ -268,7 +276,7 @@ def build_parser():
                              "after conversion; with it the cytoplasm excludes the band and "
                              "cells.csv carries membrane.* and membrane.completeness (default: "
                              "no membrane)")
-    parser.add_argument("--membrane-threshold", type=_ceiling,
+    parser.add_argument("--membrane-threshold", type=_dab_threshold,
                         help="DAB optical density that the mean of a sector of the membrane must "
                              "reach to count the ring as stained there, for "
                              "membrane.completeness; used only with --membrane-width-um "

@@ -233,7 +233,8 @@ def test_membrane_compartment_grades_the_band(example):
      "--membrane-threshold applies only with --membrane-width-um (DAB optical density)"),
     (["--membrane-width-um", "0"], "must be positive and finite"),
     (["--membrane-width-um", "nan"], "must be positive and finite"),
-    (["--membrane-width-um", "1", "--membrane-threshold", "nan"], "must be finite"),
+    (["--membrane-width-um", "1", "--membrane-threshold", "nan"],
+     "must be finite, in DAB optical density, got nan"),
 ])
 def test_membrane_options_refused(example, capsys, argv, message):
     with pytest.raises(SystemExit) as e:
