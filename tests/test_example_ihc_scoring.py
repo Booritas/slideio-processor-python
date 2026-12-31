@@ -731,3 +731,18 @@ def test_removing_the_radius_keeps_the_columns(example, ring_slide, tmp_path):
     _ring_cells(example, ring_slide, tmp_path, "--neighbour-radius-um", "120")
     cells = _ring_cells(example, ring_slide, tmp_path)
     assert [cell["count"] for cell in cells.values()] == [1, 2, 1]
+
+
+def test_stale_neighbours_warn_without_the_radius(example, ring_slide, tmp_path, capsys):
+    def errors(*more):
+        capsys.readouterr()
+        _ring_cells(example, ring_slide, tmp_path, "--membrane-width-um", "3",
+                    "--compartment", "membrane", *more)
+        return capsys.readouterr().err
+
+    warning = ("neighbours stage is stale: cells.csv carries its last counts; "
+               "pass --neighbour-radius-um to refresh them")
+    assert warning not in errors("--neighbour-radius-um", "120", "--neighbour-class", "weak")
+    # The kept stage is up to date until new cut-offs re-run the classifier it depends on.
+    assert warning not in errors()
+    assert warning in errors("--cutoffs", "0.2,0.4,0.7")

@@ -394,6 +394,11 @@ def main(argv=None):
             if definition.name == TISSUE and ws.summary(layer=TISSUE, measurements=[]).count == 0:
                 print("no tissue found: the later stages read nothing outside the tissue regions; "
                       "check --pixel-size-um", file=sys.stderr, flush=True)
+        # An earlier run's neighbours stage stays declared, and its counts in the exports.
+        if args.neighbour_radius_um is None and any(
+                info.name == NEIGHBOURS and info.stale for info in ws.stages):
+            print("neighbours stage is stale: cells.csv carries its last counts; "
+                  "pass --neighbour-radius-um to refresh them", file=sys.stderr, flush=True)
 
         groups = ws.summarise(layer=CELLS, group_by=("labels_of", CLASSIFY))["groups"]
         counts = {group["key"]["label"]: group["count"] for group in groups if group["key"]}
