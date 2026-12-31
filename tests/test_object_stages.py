@@ -346,4 +346,3 @@ def test_relate_is_stale_with_the_regions(blob_slide, tmp_path):
         ws.run_stage("nuclei")
         ws.run_stage("relate")
         assert _by_parent(ws) == ([1, 1, 4], [3])
-

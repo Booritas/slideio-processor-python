@@ -359,14 +359,19 @@ regions. It does two things.
 | `relate/tissue.distance.um` | Distance from the cell's outline to the region's boundary, in micrometres |
 | `relate/tissue.centroidDistance.um` | Distance from the cell's centroid to the same boundary, in micrometres |
 
-The distances are positive inside and negative outside. The workspace also stores both in level-0
-pixels. The boundary includes the edges of holes in the tissue.
+The columns named `tissue.*`, without `relate/`, also exist and are empty.
+
+The distances are positive inside and negative outside. Both signs follow the cell's anchor pixel,
+described below. The workspace also stores both distances in level-0 pixels. The boundary includes
+the edges of holes in the tissue. The distances are no more exact than the tissue outline, which is
+drawn on a downsampled level of the slide where it has one ([section 3.2](#32-stages)). At 32x
+and 0.25 µm per pixel, one pixel of that level is 8 µm.
 
 **Inside and the edge.** A region holds a cell when it contains the cell's anchor pixel, the
 leftmost pixel of its top row. The cells grow from nuclei found inside the tissue, so most cells are
 inside and their distance is positive. A cell that the boundary cuts has distance 0. A cell whose
 top row grew out of the tissue has its anchor outside. It has `inside` 0, distance 0 and
-no parent, and its centroid distance can be negative.
+no parent. Its centroid distance is then negative, even when its centroid lies inside the tissue.
 
 After the scores the script prints one line. This one is from a synthetic picture of three cells:
 

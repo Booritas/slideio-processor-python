@@ -798,6 +798,15 @@ def _pipeline_stages(tmp_path):
         return [stage["stage"] for stage in json.load(f)["stages"]]
 
 
+def _tissue_line(lines):
+    """The cells, mean and nearest of the one summary line of --tissue-distance."""
+    found = [match for match in (re.match(
+        r"^tissue: (\d+) cells in 1 regions, distance to the edge mean (\d+\.\d) um, "
+        r"nearest (\d+\.\d) um$", line) for line in lines) if match]
+    assert len(found) == 1
+    return int(found[0][1]), float(found[0][2]), float(found[0][3])
+
+
 def test_tissue_distance_measures_the_edge(example, gap_slide, tmp_path, capsys):
     cells = _gap_tissue(example, gap_slide, tmp_path)
     assert "relate/" not in (tmp_path / "out" / "cells.csv").read_text(encoding="utf-8")
@@ -816,10 +825,33 @@ def test_tissue_distance_measures_the_edge(example, gap_slide, tmp_path, capsys)
     for cell in cells.values():
         assert cell["centroid_distance"] > cell["distance"]
     out = capsys.readouterr().out.splitlines()
-    assert any(re.match(r"^tissue: 3 cells in 1 regions, distance to the edge mean \d+\.\d um, "
-                        r"nearest \d+\.\d um$", line) for line in out)
+    cells_in_line, mean, nearest = _tissue_line(out)
+    assert cells_in_line == 3  # the manual's sample line: (0 + 132 + 132) / 3 and A's 0
+    assert mean == pytest.approx(88.0, abs=3)
+    assert nearest == pytest.approx(0.0, abs=3)
     assert "stage relate: 0 objects written, 3 objects annotated" in out
     assert _pipeline_stages(tmp_path)[-1] == "relate"
+
+    _gap_tissue(example, gap_slide, tmp_path, "--tissue-distance", "--neighbour-radius-um", "10")
+    assert _pipeline_stages(tmp_path)[-2:] == ["relate", "neighbours"]
+
+
+def test_tissue_distance_line_leaves_out_an_outside_cell(example, tmp_path, monkeypatch, capsys):
+    """A's nucleus 8 px below the top tissue edge, y = 50: its cell grows 12 px, past the edge, so
+    the leftmost pixel of its top row is in the white and no region holds it."""
+    monkeypatch.setitem(_GAP_NUCLEI, "A", (300, 58))
+    slide = _gap_picture(tmp_path / "top.png", (144, 86, 61))
+    cells = _gap_tissue(example, slide, tmp_path, "--tissue-distance")
+    assert cells["A"]["inside"] == 0 and cells["A"]["distance"] == 0
+    # the sign follows the anchor: the centroid itself is inside the tissue
+    assert cells["A"]["centroid_distance"] == pytest.approx(-8.5, abs=3)
+    attached = [cell["distance"] for cell in cells.values() if cell["inside"] == 1]
+    assert len(attached) == len(cells) - 1
+    cells_in_line, mean, nearest = _tissue_line(capsys.readouterr().out.splitlines())
+    assert cells_in_line == len(attached)
+    # over all three rows the mean would be a third lower and the nearest 0
+    assert mean == pytest.approx(sum(attached) / len(attached), abs=3)
+    assert nearest == pytest.approx(min(attached), abs=3)
 
 
 def test_tissue_distance_with_no_tissue(example, tmp_path, capsys):
