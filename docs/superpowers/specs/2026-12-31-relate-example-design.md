@@ -53,16 +53,19 @@ opt-in behind a flag, so the default run and its outputs stay as they are.
    `relate` (constant `RELATE = "relate"`), after `score`: `StageDefinition(RELATE,
    selects_objects=ObjectQuery(layer=CELLS), reads_layers=(TISSUE,),
    object_rule=ObjectRule.relate(TISSUE, prefix="tissue"))`. Every cell gets a parent edge to
-   its tissue region (the cells were segmented inside the tissue, so `tissue.inside` is 1 and
-   the distances positive, 0 at the edge) and the measurements `tissue.inside`,
+   its tissue region (almost every cell: the cells were segmented inside the tissue, so
+   `tissue.inside` is 1 and the distances positive, 0 at the edge; as built, a cell at the edge
+   whose anchor pixel grew into the white has `tissue.inside` 0, a negative centroid distance
+   and no parent, and the manual says so) and the measurements `tissue.inside`,
    `tissue.distance`, `tissue.centroidDistance` with `.um` twins; `cells.csv` carries them as
    `relate/tissue.*` (the distances as `.um` only, as for neighbours). The parent edges do not
    reach `cells.csv`: the workspace export writes `ColumnSchema::standard()`, whose parent
    columns are off, and `ExportSpec` has no switch for them (a library follow-up, §Follow-ups).
    The edges show in the summary instead: `ws.summarise(layer=CELLS, group_by="parent")`
    counts the cells per tissue region through the edges, and `ws.summarise(layer=CELLS,
-   measurement="tissue.distance.um", statistics=("mean", "min"), asserted_by=RELATE)` gives the
-   distances. One line: `tissue: {attached} cells in {regions} regions, distance to the edge
+   measurement="tissue.distance.um", statistics=("mean", "min"), asserted_by=RELATE,
+   attachment=AttachmentFilter.ATTACHED_ONLY)` gives the distances of those same cells (as
+   built: the line speaks of the attached cells throughout). One line: `tissue: {attached} cells in {regions} regions, distance to the edge
    mean {mean:.1f} um, nearest {min:.1f} um`, or `tissue: no cells` when nothing was measured. Without the flag, a stale kept `relate`
    stage warns on stderr as the neighbours one does: `relate stage is stale: its figures in
    cells.csv are outdated or missing; pass --tissue-distance to refresh them`. The pipeline
