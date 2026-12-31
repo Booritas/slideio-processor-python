@@ -593,6 +593,35 @@ class ObjectRule:
                 parameters[key] = value
         return ObjectRule("object.neighbours", parameters)
 
+    @staticmethod
+    def relate(regions, *, label="", labelled_by="", class_measurement="class", prefix="region",
+               assign_parent=True, maximum_distance_px=None) -> "ObjectRule":
+        """object.relate: relates each selected object to the objects of layer regions. It
+        records <prefix>.inside, and, when a region is found, <prefix>.distance and
+        .centroidDistance in level-0 pixels to that region's boundary, positive inside and
+        negative outside, with .um twins when the pixel size is known; maximum_distance_px
+        drops the distances beyond it. A region holding the object becomes its parent, unless
+        the object has one already or assign_parent is False. The regions layer must be in the
+        stage's reads_layers and, with assign_parent, be an ancestor of the selected layer.
+        label alone counts the regions whose own label it is; with labelled_by, a
+        threshold_classes stage in the stage's depends_on, those that stage put in that
+        class."""
+        parameters = {
+            "regions": _rule_text(regions, "parameter 'regions'"),
+            "classMeasurement": _rule_text(class_measurement, "parameter 'classMeasurement'"),
+            "prefix": _rule_text(prefix, "parameter 'prefix'")}
+        if not regions:
+            raise InvalidArgumentError("ObjectRule: parameter 'regions' must not be empty")
+        if not isinstance(assign_parent, bool):
+            raise TypeError(f"ObjectRule: parameter 'assignParent' must be a bool, got {_describe(assign_parent)}")
+        parameters["assignParent"] = assign_parent
+        for key, value in (("label", label), ("labelledBy", labelled_by)):
+            if _rule_text(value, f"parameter {key!r}"):
+                parameters[key] = value
+        if maximum_distance_px is not None:
+            parameters["maximumDistancePx"] = _rule_real("maximumDistancePx", maximum_distance_px)
+        return ObjectRule("object.relate", parameters)
+
     def to_dict(self) -> dict:
         """{"name": ..., "parameters": ...}, the lists as new lists."""
         return {"name": self.name,

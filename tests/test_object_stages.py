@@ -14,9 +14,10 @@ from slideio_processor import (
     SlideRun,
     StageDefinition,
     StageError,
+    Workspace,
 )
 from support.imports import square, write_geojson
-from support.workspaces import nuclei_spec
+from support.workspaces import nuclei_definition, nuclei_spec
 
 
 def _classify(cutoffs=(200, 400), classes=("left", "middle", "right")):
@@ -242,3 +243,97 @@ def test_object_rule_is_hashable():
     b = ObjectRule.score("cells", "classify", 4, "k")
     assert a == b and hash(a) == hash(b) and len({a, b}) == 1
     assert hash(a) != hash(ObjectRule.score("cells", "classify", 2, "k"))
+
+
+def _regions_above_nuclei(blob_slide, tmp_path):
+    """A workspace whose layer regions, three imported squares, is the parent of nuclei; both
+    are produced. The nine discs of radius 40 sit at (100 + 200i, 100 + 200j). Six lie in the
+    squares (two in the small ones, four in the large one) and the three at x = 500 in none.
+    Every disc's outline is 60 px from the nearest square edge and its centroid 100 px from
+    it: a disc inside is centred 100 px from its square's edges, and a disc at x = 500 is
+    centred 100 px right of the edge x = 400."""
+    path = write_geojson(tmp_path / "regions.geojson",
+                         [square(0, 0, 200), square(200, 0, 200), square(0, 200, 400)])
+    ws = Workspace.create(tmp_path / "relate_ws", blob_slide, pixel_size_um=1.0)
+    ws.declare_layer("regions")
+    ws.declare_layer("nuclei", parent="regions")
+    ws.declare_stage(StageDefinition("regions", None, writes_layers=("regions",),
+                                     imports_file=(ImportKind.GEOJSON, path)))
+    ws.declare_stage(nuclei_definition())
+    ws.run_stage("regions")
+    ws.run_stage("nuclei")
+    return ws
+
+
+def _relate(**more):
+    return StageDefinition("relate", selects_objects=ObjectQuery(layer="nuclei"), reads_layers=("regions",),
+                           object_rule=ObjectRule.relate("regions", **more))
+
+
+def _by_parent(ws):
+    """The nuclei's counts per parent region, sorted, and the count without a parent."""
+    groups = ws.summarise(layer="nuclei", group_by="parent")["groups"]
+    attached = [g for g in groups if g["key"] is not None]
+    assert all(g["key"]["object"]["layer"] == "regions" for g in attached)
+    return sorted(g["count"] for g in attached), [g["count"] for g in groups if g["key"] is None]
+
+
+def _figure(ws, measurement, *statistics):
+    return ws.summarise(layer="nuclei", measurement=measurement, statistics=statistics,
+                        asserted_by="relate")["groups"][0]
+
+
+def test_relate_attaches_and_measures(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_relate())
+        result = ws.run_stage("relate")
+        assert (result.objects_written, result.objects_annotated, result.objects_skipped) == (0, 9, 0)
+        # Task 2: count(attachment=AttachmentFilter.ATTACHED_ONLY) == 6 belongs here.
+        # (0,0)-(200,200) holds 1 disc; (200,0)-(400,200) 1; (0,200)-(400,600) 4; x = 500 none.
+        assert _by_parent(ws) == ([1, 1, 4], [3])
+        assert _figure(ws, "region.inside", "sum")["sum"] == 6
+        # Outline to edge: 100 px to the centre less the radius 40, +60 inside and -60 outside;
+        # the rasterised disc's outline is within a pixel of the drawn circle.
+        outline = _figure(ws, "region.distance", "min", "max")
+        assert outline["min"] == pytest.approx(-60, abs=1.5)
+        assert outline["max"] == pytest.approx(60, abs=1.5)
+        # Centroid to edge: +100 inside and -100 outside (the pixel disc's centroid is at x.5).
+        centroid = _figure(ws, "region.centroidDistance", "min", "max")
+        assert centroid["min"] == pytest.approx(-100, abs=1.5)
+        assert centroid["max"] == pytest.approx(100, abs=1.5)
+        # 1 um/px: the .um twin equals the pixel figure.
+        um = _figure(ws, "region.distance.um", "min", "max")
+        assert (um["min"], um["max"]) == (outline["min"], outline["max"])
+
+
+def test_relate_without_parents(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_relate(assign_parent=False))
+        ws.run_stage("relate")
+        assert _by_parent(ws) == ([], [9])
+        assert _figure(ws, "region.inside", "sum")["sum"] == 6
+
+
+def test_relate_refuses_the_selections_own_layer(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(StageDefinition("relate", selects_objects=ObjectQuery(layer="nuclei"),
+                                         reads_layers=("nuclei",), object_rule=ObjectRule.relate("nuclei")))
+        # StageError: stage "relate" cannot run: object.relate: parameter 'regions' names layer
+        # "nuclei", which is the layer the stage selects; stage: relate
+        with pytest.raises((StageError, InvalidArgumentError), match="nuclei"):
+            ws.run_stage("relate")
+
+
+def test_relate_is_stale_with_the_regions(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_relate())
+        ws.run_stage("relate")
+        assert ws.stage("relate").stale is False
+        ws.run_stage("regions")
+        assert ws.stage("relate").stale is True
+        # The child layer's writer goes stale with its parent layer's producer.
+        assert ws.stage("nuclei").stale is True
+        ws.run_stage("nuclei")
+        ws.run_stage("relate")
+        assert _by_parent(ws) == ([1, 1, 4], [3])
+

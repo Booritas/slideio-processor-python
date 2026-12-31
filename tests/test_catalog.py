@@ -5,6 +5,7 @@ import numpy
 import pytest
 from slideio_processor import (
     InvalidArgumentError,
+    ObjectRule,
     Operation,
     Output,
     Parameter,
@@ -36,9 +37,9 @@ def test_catalog_lists_every_registered_operation_in_order():
         assert isinstance(schema["properties"], dict)
 
 
-def test_registered_rules_names_the_three_rules():
+def test_registered_rules_names_the_four_rules():
     # The catalog keeps rules in a map: name order.
-    assert registered_rules() == ["object.neighbours", "object.score", "object.threshold_classes"]
+    assert registered_rules() == ["object.neighbours", "object.relate", "object.score", "object.threshold_classes"]
 
 
 def test_describe_a_rule():
@@ -53,6 +54,40 @@ def test_describe_the_neighbours_rule():
     assert entry["kind"] == "objectRule"
     assert set(entry["parameters"]["properties"]) == {"radiusPx", "layer", "label", "labelledBy",
                                                       "classMeasurement", "prefix"}
+
+
+def test_describe_the_relate_rule():
+    entry = describe("object.relate")
+    assert entry["kind"] == "objectRule"
+    assert set(entry["parameters"]["properties"]) == {"regions", "label", "labelledBy", "classMeasurement",
+                                                      "prefix", "assignParent", "maximumDistancePx"}
+
+
+def test_relate_rule_to_dict():
+    assert ObjectRule.relate("tissue").to_dict() == {
+        "name": "object.relate",
+        "parameters": {"regions": "tissue", "classMeasurement": "class", "prefix": "region", "assignParent": True}}
+    full = ObjectRule.relate("tissue", label="Tumour", labelled_by="classify", prefix="t", assign_parent=False,
+                             maximum_distance_px=50)
+    assert full.to_dict()["parameters"] == {
+        "regions": "tissue", "classMeasurement": "class", "prefix": "t", "assignParent": False,
+        "label": "Tumour", "labelledBy": "classify", "maximumDistancePx": 50.0}
+    assert type(full.parameters["maximumDistancePx"]) is float
+
+
+@pytest.mark.parametrize("build, error, named", [
+    (lambda: ObjectRule.relate(""), InvalidArgumentError, "regions"),
+    (lambda: ObjectRule.relate(5), TypeError, "5"),
+    (lambda: ObjectRule.relate("t", assign_parent=1), TypeError, "1"),
+    (lambda: ObjectRule.relate("t", maximum_distance_px=True), TypeError, "True"),
+    (lambda: ObjectRule.relate("t", maximum_distance_px=0), InvalidArgumentError, "must be positive, got 0"),
+    (lambda: ObjectRule.relate("t", maximum_distance_px=float("nan")), InvalidArgumentError, "non-finite"),
+    (lambda: ObjectRule.relate("t", prefix=None), TypeError, "None"),
+])
+def test_relate_rule_arguments_are_checked(build, error, named):
+    with pytest.raises(error, match="^ObjectRule: ") as info:
+        build()
+    assert named in str(info.value)
 
 
 def test_describe_one_builtin():
