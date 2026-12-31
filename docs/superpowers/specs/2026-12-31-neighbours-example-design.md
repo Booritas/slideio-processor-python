@@ -59,19 +59,22 @@ three rules after the pin moves.
   without a radius, as `--membrane-threshold` is without a width.
 - Without the radius no stage is declared; a workspace that had one keeps the stage and its
   measurements until a run with a radius replaces it (the same as the membrane columns). As
-  built: when that kept stage is stale (its classifier ran again), the script warns on stderr
-  that `cells.csv` carries the last counts, since the API cannot remove a stage.
+  built: when that kept stage is stale (its classifier or the cells ran again), the script
+  warns on stderr that its figures in `cells.csv` are outdated or missing, since the API cannot
+  remove a stage; a cells re-run discards the old figures with the old cells.
 - As built: the CSV names the columns with the stage prefix, `neighbours/neighbours.count`
   and so on, as it does for `classify/class`.
 - The summary prints `neighbours: mean <m> within <R> um` from
-  `ws.summary(layer=CELLS, measurements=["neighbours.count"])`, after the scores.
+  `ws.summarise(layer=CELLS, measurement="neighbours.count", statistics=("mean",),
+  asserted_by="neighbours")`, after the scores (as built: `ws.summary` does not see asserted
+  measurements).
 - `cells.csv` carries the columns through the existing export; nothing else changes.
 
 **Tests**: builder unit tests in `tests/test_object_stages.py` (to_dict with and without the
 filter, refusals of a bool, a negative, a non-finite radius and a non-string label); the
 catalog test lists three rules; example tests on the ring slide (three cells 150 px apart,
 centres at x = 150, 300 and 450, each about 35 px wide): at a radius of 120 px each outer cell
-has one neighbour and the middle two, touching 0, nearest distance about 116 px; with
+has one neighbour and the middle two, touching 0, nearest distance about 115 px; with
 `--compartment membrane --membrane-width-um 3` the classes are moderate, weak and negative,
 so `--neighbour-class weak` gives counts 1, 0 and 1, and `--neighbour-class strong` gives 0
 everywhere with no distance columns filled; a parse test that the definitions carry the keys;
