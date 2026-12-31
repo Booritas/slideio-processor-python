@@ -322,7 +322,7 @@ has a `touching` count above 0 and a distance of 0. In dense tissue the distance
 little without `--neighbour-class`. With a class it is 0 only for a cell that touches a cell of that
 class. A very small radius counts in effect only the touching cells.
 
-**Regions.** With `--roi` the workspace holds only the cells of the region. A cell near its edge has
+**Regions.** With `--roi` the workspace holds only the cells of the region. A cell near its edge can have
 neighbours outside that are not counted, so its count can be too low.
 
 **The class.** `--neighbour-class` counts only the cells that the `classify` stage put in that
