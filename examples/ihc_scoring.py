@@ -1,6 +1,7 @@
 """IHC scoring of an H-DAB whole-slide image with slideio-processor.
 
-Runs five stages in one workspace, all from the library's built-in operations:
+Runs five stages in one workspace, and a sixth with --neighbour-radius-um, all from the
+library's built-in operations:
 
   tissue    segment.tissue_detect at a coarse level, as in nucleus_segmentation.py
   nuclei    at full resolution, restricted to the tissue: the H&E chain of
@@ -17,6 +18,9 @@ Runs five stages in one workspace, all from the library's built-in operations:
             mean DAB optical density of its --compartment and the three --cutoffs
   score     object.score: cells, positive cells, positivity, H-score and Allred score of
             each tissue region
+  neighbours  only with --neighbour-radius-um. object.neighbours: how many cells lie within
+            that radius of each cell, edge to edge, how many touch it and how far the nearest
+            is; --neighbour-class counts only the cells of one class
 
 and writes:
 
@@ -70,6 +74,7 @@ NUCLEI = nucleus.NUCLEI
 CELLS = "cells"
 CLASSIFY = "classify"
 SCORE = "score"
+NEIGHBOURS = "neighbours"
 CLASSES = ["negative", "weak", "moderate", "strong"]
 DEFAULT_CUTOFFS = (0.15, 0.4, 0.7)
 COMPARTMENTS = ("nucleus", "cytoplasm", "cell", "membrane")
@@ -144,6 +149,15 @@ def score_stage(prefix):
     return StageDefinition(SCORE, selects_objects=ObjectQuery(layer=TISSUE),
                            depends_on=(CLASSIFY,), reads_layers=(CELLS,),
                            object_rule=ObjectRule.score(CELLS, CLASSIFY, len(CLASSES), prefix))
+
+
+def neighbours_stage(radius_px, label):
+    """The cells within radius_px of each cell, or with a label only those of that class. Without
+    one the stage does not depend on the classifier, so new cut-offs leave it up to date."""
+    rule = ObjectRule.neighbours(radius_px, label=label or "",
+                                 labelled_by=CLASSIFY if label else "")
+    return StageDefinition(NEIGHBOURS, selects_objects=ObjectQuery(layer=CELLS),
+                           depends_on=(CLASSIFY,) if label else (), object_rule=rule)
 
 
 def _cutoffs(text):
@@ -222,6 +236,12 @@ def check_membrane(args, parser):
                      "(DAB optical density)")
 
 
+def check_neighbours(args, parser):
+    """Refuses a neighbour class without a radius."""
+    if args.neighbour_class is not None and args.neighbour_radius_um is None:
+        parser.error("--neighbour-class applies only with --neighbour-radius-um (micrometres)")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("slide", help="H-DAB stained brightfield (RGB) slide file")
@@ -281,6 +301,14 @@ def build_parser():
                              "reach to count the ring as stained there, for "
                              "membrane.completeness; refused without --membrane-width-um "
                              f"(default {DEFAULT_MEMBRANE_THRESHOLD})")
+    parser.add_argument("--neighbour-radius-um", type=_positive,
+                        help="radius in micrometres, measured edge to edge, within which another "
+                             "cell counts as a neighbour; records neighbours.count, .touching, "
+                             ".distance and .centroidDistance per cell in cells.csv (default: no "
+                             "neighbours stage)")
+    parser.add_argument("--neighbour-class", choices=CLASSES,
+                        help="count only the cells of this class, as the classify stage grades "
+                             "them; refused without --neighbour-radius-um")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
@@ -307,6 +335,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     check_growth(args, parser)
     check_membrane(args, parser)
+    check_neighbours(args, parser)
 
     slide = slideio.open_slide(args.slide, args.driver or nucleus.driver_for(args.slide))
     scene = slide.get_scene(args.scene)
@@ -340,6 +369,9 @@ def main(argv=None):
         classify_stage(args.compartment, args.cutoffs),
         score_stage(args.prefix),
     ]
+    if args.neighbour_radius_um is not None:
+        definitions.append(neighbours_stage(args.neighbour_radius_um / pixel_um,
+                                            args.neighbour_class))
     halo = nucleus.chain_halo_px(pixel_um, nuclei_args, "brightfield", threshold)
     tile = nucleus.tile_size_px(halo)
     print(f"tile: {tile} px (nuclei chain halo {halo} px)", flush=True)
@@ -374,6 +406,16 @@ def main(argv=None):
             print(f"positivity: {scores['positivity']:.1%}")
             print(f"h_score: {scores['hScore']:.1f}")
             print(f"allred: {scores['allred']:g}")
+        if args.neighbour_radius_um is not None:
+            # A rule's figures are read by the stage that asserted them; ws.summary has only the
+            # measurements of the stage that wrote the cells.
+            group = ws.summarise(layer=CELLS, measurement="neighbours.count", statistics=("mean",),
+                                 asserted_by=NEIGHBOURS)["groups"][0]
+            if group["measured"] == 0:
+                print("neighbours: no cells")
+            else:
+                print(f"neighbours: mean {group['mean']:.2f} within "
+                      f"{args.neighbour_radius_um:g} um")
 
         os.makedirs(args.out, exist_ok=True)
         exports = [ExportSpec.geojson("cells.geojson", CELLS), ExportSpec.csv("cells.csv", CELLS),

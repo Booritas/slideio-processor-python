@@ -540,7 +540,7 @@ def ring_slide(tmp_path):
 
 def _ring_cells(example, slide, tmp_path, *more):
     """The cells of A, B and C by name: the rows of cells.csv, the measurements as numbers. The
-    membrane's are None where cells.csv has no such column or an empty field."""
+    membrane's and the neighbours' are None where cells.csv has no such column or an empty field."""
     example.main(_argv(slide, tmp_path, "--cell-radius-um", str(_RING_RADIUS), *more))
     with open(tmp_path / "out" / "cells.csv", encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
@@ -548,6 +548,11 @@ def _ring_cells(example, slide, tmp_path, *more):
 
     def membrane(row, name):
         text = row.get(f"membrane.{name}", "")
+        return float(text) if text else None
+
+    def neighbours(row, name):
+        # stage/measurement: the column without the stage is empty for what a rule asserts
+        text = row.get(f"neighbours/neighbours.{name}", "")
         return float(text) if text else None
 
     cells = {}
@@ -562,6 +567,10 @@ def _ring_cells(example, slide, tmp_path, *more):
                        "membrane": membrane(row, "area"),
                        "membrane_dab": membrane(row, "plane.1.mean"),
                        "completeness": membrane(row, "completeness"),
+                       "count": neighbours(row, "count"),
+                       "touching": neighbours(row, "touching"),
+                       "distance": neighbours(row, "distance.um"),
+                       "centroid_distance": neighbours(row, "centroidDistance.um"),
                        "class": row["labels"]}
     assert len({cell["left"] for cell in cells.values()}) == 3
     return cells
@@ -644,3 +653,81 @@ def test_width_change_reruns_the_cells_stage(example, ring_slide, tmp_path, caps
     assert not keys & parameters.keys()
     assert cells == first
     assert all(cell["membrane"] is None and cell["completeness"] is None for cell in cells.values())
+
+
+def test_neighbours_stage_definition(example):
+    stage = example.neighbours_stage(120.0, None)
+    assert stage.depends_on == () and stage.selects_objects.layer == "cells"
+    assert stage.object_rule.to_dict()["parameters"] == {
+        "radiusPx": 120.0, "classMeasurement": "class", "prefix": "neighbours"}
+    stage = example.neighbours_stage(120.0, "weak")
+    assert stage.depends_on == ("classify",)
+    assert stage.object_rule.parameters["label"] == "weak"
+    assert stage.object_rule.parameters["labelledBy"] == "classify"
+
+
+def test_neighbour_class_without_radius_refused(example, capsys):
+    with pytest.raises(SystemExit) as e:
+        example.main(["slide.svs", "--workspace", "ws", "--out", "out", "--neighbour-class", "weak"])
+    assert e.value.code == 2
+    assert "--neighbour-class applies only with --neighbour-radius-um (micrometres)" in capsys.readouterr().err
+
+
+def test_neighbours_within_the_radius(example, ring_slide, tmp_path, capsys):
+    # Three cells about 35 px wide with centres 150 px apart: the gap between two edges is about
+    # 115 px. At a radius of 120 px the outer cells have one neighbour and the middle one two.
+    cells = _ring_cells(example, ring_slide, tmp_path, "--neighbour-radius-um", "120")
+    assert [cell["count"] for cell in cells.values()] == [1, 2, 1]
+    assert [cell["touching"] for cell in cells.values()] == [0, 0, 0]
+    assert [cell["distance"] for cell in cells.values()] == pytest.approx([115, 115, 115], abs=2)
+    assert [cell["centroid_distance"] for cell in cells.values()] == pytest.approx([150, 150, 150], abs=0.5)
+    assert "neighbours: mean 1.33 within 120 um" in capsys.readouterr().out
+    # At 100 px nobody is within reach: counts 0, no distances.
+    cells = _ring_cells(example, ring_slide, tmp_path, "--neighbour-radius-um", "100")
+    assert [cell["count"] for cell in cells.values()] == [0, 0, 0]
+    assert [cell["distance"] for cell in cells.values()] == [None, None, None]
+
+
+def test_neighbour_class_counts_only_that_class(example, ring_slide, tmp_path):
+    # With the membrane compartment the classes are moderate, weak and negative (see
+    # test_membrane_compartment_grades_by_the_band): only B is weak.
+    membrane = "--membrane-width-um", "3", "--compartment", "membrane", "--neighbour-radius-um", "120"
+    cells = _ring_cells(example, ring_slide, tmp_path, *membrane, "--neighbour-class", "weak")
+    assert [cell["class"] for cell in cells.values()] == ["moderate", "weak", "negative"]
+    assert [cell["count"] for cell in cells.values()] == [1, 0, 1]
+    assert [cell["distance"] for cell in cells.values()] == pytest.approx([115, None, 115], abs=2)
+
+
+def test_neighbour_class_nobody_has_gives_zeros(example, ring_slide, tmp_path):
+    membrane = "--membrane-width-um", "3", "--compartment", "membrane", "--neighbour-radius-um", "120"
+    cells = _ring_cells(example, ring_slide, tmp_path, *membrane, "--neighbour-class", "strong")
+    assert [cell["count"] for cell in cells.values()] == [0, 0, 0]
+    assert "neighbours.distance" not in (tmp_path / "out" / "cells.csv").read_text(encoding="utf-8")
+
+
+def test_neighbour_class_change_reruns_only_the_stage(example, ring_slide, tmp_path, capsys):
+    def run(*more):
+        capsys.readouterr()
+        _ring_cells(example, ring_slide, tmp_path, *more)
+        return capsys.readouterr().out.splitlines()
+
+    membrane = "--membrane-width-um", "3", "--compartment", "membrane", "--neighbour-radius-um", "120"
+    run(*membrane)
+    lines = run(*membrane, "--neighbour-class", "weak")
+    assert "stage score: up to date" in lines and "stage classify: up to date" in lines
+    assert "stage neighbours: 0 objects written, 3 objects annotated" in lines
+    # New cut-offs re-run the classifier, and the neighbours stage that depends on it.
+    lines = run(*membrane, "--neighbour-class", "weak", "--cutoffs", "0.2,0.4,0.7")
+    assert "stage classify: 0 objects written, 3 objects annotated" in lines
+    assert "stage neighbours: 0 objects written, 3 objects annotated" in lines
+    # Without a class the stage does not depend on the classifier: new cut-offs leave it alone.
+    run(*membrane)
+    lines = run(*membrane, "--cutoffs", "0.2,0.4,0.7")
+    assert "stage classify: 0 objects written, 3 objects annotated" in lines
+    assert "stage neighbours: up to date" in lines
+
+
+def test_removing_the_radius_keeps_the_columns(example, ring_slide, tmp_path):
+    _ring_cells(example, ring_slide, tmp_path, "--neighbour-radius-um", "120")
+    cells = _ring_cells(example, ring_slide, tmp_path)
+    assert [cell["count"] for cell in cells.values()] == [1, 2, 1]

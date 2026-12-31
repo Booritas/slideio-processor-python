@@ -118,9 +118,11 @@ def test_neighbours_rule_to_dict():
     (lambda: ObjectRule.neighbours(True), TypeError, "True"),
     (lambda: ObjectRule.neighbours("10"), TypeError, "'10'"),
     (lambda: ObjectRule.neighbours(float("nan")), InvalidArgumentError, "non-finite"),
+    (lambda: ObjectRule.neighbours(float("inf")), InvalidArgumentError, "non-finite"),
     (lambda: ObjectRule.neighbours(0), InvalidArgumentError, "must be positive, got 0"),
     (lambda: ObjectRule.neighbours(-1.5), InvalidArgumentError, "must be positive, got -1.5"),
     (lambda: ObjectRule.neighbours(10, label=5), TypeError, "5"),
+    (lambda: ObjectRule.neighbours(10, layer=None), TypeError, "None"),
     (lambda: ObjectRule.neighbours(10, prefix=None), TypeError, "None"),
 ])
 def test_neighbours_rule_arguments_are_checked(build, error, named):
