@@ -304,9 +304,9 @@ def build_parser():
     parser.add_argument("--neighbour-radius-um", type=_positive,
                         help="radius in micrometres, measured edge to edge, within which another "
                              "cell counts as a neighbour; fills the columns "
-                             "neighbours/neighbours.count, .touching, .distance and "
-                             ".centroidDistance of cells.csv, the two distances in micrometres "
-                             "with the ending .um (default: no neighbours stage)")
+                             "neighbours/neighbours.count, .touching, .distance.um and "
+                             ".centroidDistance.um of cells.csv, the distances in "
+                             "micrometres (default: no neighbours stage)")
     parser.add_argument("--neighbour-class", choices=CLASSES,
                         help="count only the cells of this class, as the classify stage grades "
                              "them; refused without --neighbour-radius-um")

@@ -304,18 +304,26 @@ holds them in these columns:
 |---|---|
 | `neighbours/neighbours.count` | Cells within the radius. The cell itself is not counted. |
 | `neighbours/neighbours.touching` | Those at distance 0 |
-| `neighbours/neighbours.distance` | Edge-to-edge distance to the nearest of them, in level-0 pixels |
-| `neighbours/neighbours.centroidDistance` | Centroid distance to that same cell, in level-0 pixels |
+| `neighbours/neighbours.distance.um` | Edge-to-edge distance to the nearest of them, in micrometres |
+| `neighbours/neighbours.centroidDistance.um` | Centroid distance to that same cell, in micrometres |
 
-The two distances have twins in micrometres, `neighbours/neighbours.distance.um` and
-`neighbours/neighbours.centroidDistance.um`. The count and the touching count are recorded for
-every cell with an outline. The distances are recorded only when the count is above 0. When no
-cell has a neighbour, `cells.csv` has no distance column. The columns named `neighbours.*`, without
-`neighbours/`, exist and are empty.
+The workspace also stores both distances in level-0 pixels. `cells.csv` holds the micrometre values
+only. The count and the touching count are recorded for every cell with an outline. The distances
+are recorded only when the count is above 0. When no cell has a neighbour, `cells.csv` has no
+`neighbours/neighbours.distance.um` and no `neighbours/neighbours.centroidDistance.um` column. Once a
+run has recorded them, the columns named `neighbours.*`, without `neighbours/`, exist and are empty.
 
 **The radius** is measured edge to edge, from one cell's outline to the other's. It is not the
 distance between nuclei. A cell reaches at most `--cell-radius-um` beyond its nucleus. Two nuclei
 of neighbouring cells can therefore lie up to the radius plus twice the cell radius apart.
+
+**Touching cells.** Grown cells share borders where they meet. A cell that touches a counted cell
+has a `touching` count above 0 and a distance of 0. In dense tissue the distance therefore says
+little without `--neighbour-class`. With a class it is 0 only for a cell that touches a cell of that
+class. A very small radius counts in effect only the touching cells.
+
+**Regions.** With `--roi` the workspace holds only the cells of the region. A cell near its edge has
+neighbours outside that are not counted, so its count can be too low.
 
 **The class.** `--neighbour-class` counts only the cells that the `classify` stage put in that
 class. The cells that get the figures can be of any class. A class that no cell has gives 0 in the
@@ -401,7 +409,7 @@ the Beer-Lambert law strictly, so dark values are not proportional to the amount
 
 To calibrate, look at the distribution of `nucleus.plane.1.mean` (or the chosen compartment)
 in `cells.csv`, then re-run with new cut-offs on the same workspace. Only `classify` and
-`score` run again.
+`score` run again, and `neighbours` when `--neighbour-class` is set.
 
 The figures are defined in the library's
 [scoring document](../extern/slideio-processor/docs/algorithms/scoring.md):
@@ -432,12 +440,12 @@ the stages that depend on it.
 
 With `--neighbour-radius-um`, `neighbours` also runs again whenever `cells` does.
 
-When you remove `--neighbour-radius-um`, the workspace keeps the `neighbours` stage and
-`cells.csv` keeps its filled columns. The stage does not run without the option. It becomes stale
-when `cells` runs again, or, if it counted one class, when `classify` runs again. A new run of
-`cells` discards the old figures with the old cells, so the columns are then empty. After a new run
-of `classify` alone they hold the counts of the old classes. For a stale stage the script prints
-this to stderr:
+When you remove `--neighbour-radius-um`, the workspace keeps the `neighbours` stage and `cells.csv`
+keeps its filled columns. The stage does not run without the option. It becomes stale when `cells`
+runs again, or, if it counted one class, when `classify` runs again. A new run of `cells` discards
+the old figures with the old cells, so the `neighbours/neighbours.*` columns are then missing. After
+a new run of `classify` alone the columns hold the counts of the old classes. For a stale stage the
+script prints this to stderr:
 
 ```
 neighbours stage is stale: its figures in cells.csv are outdated or missing; pass --neighbour-radius-um to refresh them

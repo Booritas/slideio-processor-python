@@ -57,8 +57,8 @@ three rules after the pin moves.
 - `--neighbour-class C` (choices: the four classes): the pool is the cells of class `C` of the
   classify stage (`label=C, labelled_by="classify"`, `depends_on=("classify",)`). Refused
   without a radius, as `--membrane-threshold` is without a width.
-- Without the radius no stage is declared; a workspace that had one keeps the stage and its
-  measurements until a run with a radius replaces it (the same as the membrane columns). As
+- Without the radius no stage is declared; a workspace that had one keeps the stage. It keeps the
+  measurements until a run with a radius replaces them or the cells stage runs again. As
   built: when that kept stage is stale (its classifier or the cells ran again), the script
   warns on stderr that its figures in `cells.csv` are outdated or missing, since the API cannot
   remove a stage; a cells re-run discards the old figures with the old cells.
