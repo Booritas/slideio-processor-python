@@ -16,7 +16,7 @@
 - With a width the stage gets exactly `membraneWidthPx=<int>`, `membranePlane=1`, `membraneThreshold=<float>`.
 - `COMPARTMENTS = ("nucleus", "cytoplasm", "cell", "membrane")`; the classify rule stays `f"{compartment}.plane.1.mean"`.
 - `--membrane-width-um`: parsed by `_positive`. Conversion `membrane_width_px(width_um, pixel_um) = max(1, round(width_um / pixel_um))`; over 32 the script exits through `parser.error` with the text `--membrane-width-um {width_um:g} is {n} px at {pixel_um:g} um per pixel; the limit is 32 px`.
-- `--membrane-threshold`: parsed by `_ceiling` (finite), `default=None`; the stage receives `0.15` when a width is set and no threshold given (`DEFAULT_MEMBRANE_THRESHOLD = 0.15`, a constant, not `--cutoffs[0]`).
+- `--membrane-threshold`: parsed by a finite-number parser whose message names DAB optical density (`must be finite, in DAB optical density, got <text>`; not `_ceiling`, whose message says hematoxylin), `default=None`; the stage receives `0.15` when a width is set and no threshold given (`DEFAULT_MEMBRANE_THRESHOLD = 0.15`, a constant, not `--cutoffs[0]`).
 - Parser errors, exact texts: `--membrane-width-um is required with --compartment membrane (micrometres)`; `--membrane-threshold applies only with --membrane-width-um (DAB optical density)`.
 - Submodule `extern/slideio-processor` pinned to `586a04f26743a56c299916eb39635b4108076ccd`; `scripts/check_pins.py` passes.
 - Documents: short declarative sentences, no em-dashes, every statement true of the code and the library at 586a04f.
@@ -119,7 +119,7 @@ git commit -m "feat(example): pin 586a04f; --compartment membrane, --membrane-wi
 **Interfaces:**
 - Consumes: Task 1's options; the gap-slide fixture pattern (`_gap_picture`, `_gap_cells`, `_argv`) for a new `ring_slide` fixture and `_ring_cells` reader.
 
-- [ ] **Step 1: Write the fixture.** `ring_slide(tmp_path)`: a 600 x 600 RGB PNG like the gap slide (white, tissue square 50..549 at the gap slide's tissue colour, pixel size 1 µm, no white line) with three nuclei of radius 6 px at the gap slide's positions, in the gap slide's DAB brown. Around A a full ring of the same brown, inner radius 9, outer radius 11 (so the ring lies in the band of a 3 px width at radius 12 and is separated from the nucleus by tissue); around B the same ring for y below the centre only (the upper half, 18 sectors); nothing around C. Document the geometry in the docstring like `gap_slide` does.
+- [ ] **Step 1: Write the fixture.** `ring_slide(tmp_path)`: a 600 x 600 RGB PNG like the gap slide (white, tissue square 50..549 at the gap slide's tissue colour, pixel size 1 µm, no white line) with three nuclei of radius 6 px in the gap slide's DAB brown at positions far enough apart that the cells never touch at `--cell-radius-um 12` (for example A (150, 300), B (300, 300), C (450, 300)). The cell radius counts from the nucleus's edge, so at radius 12 a cell reaches about 17 px from the centre and a 3 px band covers about radii 15 to 17. Around A a full ring of the same brown at radii 14 to 16 from the centre (in the band, separated from the nucleus by tissue); around B the same ring for y below the centre only (the upper half, 18 sectors); nothing around C. Task 1's implementer measured completeness 1, 0.5 and 0 for this geometry with `--cell-radius-um 12 --membrane-width-um 3`; the full ring graded `moderate` with the default cut-offs. Document the geometry in the docstring like `gap_slide` does.
 
 - [ ] **Step 2: Write the failing tests.**
 
@@ -132,7 +132,7 @@ def _ring_cells(example, slide, tmp_path, *more):
 
 def test_full_half_and_no_ring_completeness(example, ring_slide, tmp_path):
     plain = _ring_cells(example, ring_slide, tmp_path)  # without a width: no membrane columns, completeness None
-    cells = _ring_cells(example, ring_slide, tmp_path, "--membrane-width-um", "3")
+    cells = _ring_cells(example, ring_slide, tmp_path, "--membrane-width-um", "3")  # _ring_cells passes --cell-radius-um 12
     assert cells["A"]["completeness"] == 1.0
     assert cells["C"]["completeness"] == 0.0            # a band with no DAB: 0, not empty
     assert 0.4 <= cells["B"]["completeness"] <= 0.6     # then pin the measured value exactly
@@ -143,7 +143,7 @@ def test_full_half_and_no_ring_completeness(example, ring_slide, tmp_path):
 
 
 def test_membrane_compartment_grades_by_the_band(example, ring_slide, tmp_path):
-    # A strong, B weak or moderate, C negative with the default cut-offs, read from cells.csv's class column
+    # with the default cut-offs A (full ring) measured moderate, B lower, C negative; pin what is measured, read from cells.csv's class column
     ...
 
 
