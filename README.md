@@ -82,6 +82,8 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
 - [`ihc_scoring.py`](examples/ihc_scoring.py): scores an H-DAB (IHC) slide: nuclei, cells grown
   from them (by distance, or with `--cell-growth propagation` along the hematoxylin stain), a DAB
   class per cell, and positivity, H-score and Allred score per tissue region and for the slide.
+  With `--membrane-width-um` it also measures a membrane band, which `--compartment membrane`
+  grades, and records each cell's ring completeness.
   The default cut-offs need calibrating per marker, scanner and protocol.
   `python ihc_scoring.py slide.svs --workspace ws --out out --roi 2200,4500,1000,1000`
   The manual, [`ihc_scoring.md`](examples/ihc_scoring.md), covers the stages, the cut-offs, the

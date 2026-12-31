@@ -577,6 +577,7 @@ def test_full_half_and_no_ring_completeness(example, ring_slide, tmp_path):
     # pixels in every sector and DAB in none: 0, not empty.
     assert [cell["completeness"] for cell in cells.values()] == [1.0, 0.5, 0.0]
     # The three cells have one shape, so the rings change no area.
+    # A cell is a disc of radius ~17 px, 909 px: 93 nucleus, 816 cytoplasm, the outer 3 px (300) band.
     for name, cell in cells.items():
         assert [cell["nucleus"], cell["cytoplasm"], cell["membrane"]] == [93, 516, 300]
         # the band is taken out of the cytoplasm; the cell is as before

@@ -58,8 +58,8 @@ tissue            the tissue regions; the scores are stored on them
 |---|---|
 | `tissue` | `segment.tissue_detect` at the first level that is at least 32x downsampled, as in `nucleus_segmentation.py` |
 | `nuclei` | The H&E chain of [nucleus_segmentation.py](nucleus_segmentation.md#3-what-the-script-does) at full resolution inside the tissue, with two changes (below) |
-| `cells` | `pixel.stain_deconvolution`, then `segment.expand_cells`, which grows each nucleus by `--cell-radius-um`, by distance or, with `--cell-growth propagation`, along the cheapest path over the hematoxylin plane ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)), and measures its compartments |
-| `classify` | `object.threshold_classes`: each cell is `negative`, `weak`, `moderate` or `strong` by the mean DAB of its `--compartment` |
+| `cells` | `pixel.stain_deconvolution`, then `segment.expand_cells`, which grows each nucleus by `--cell-radius-um`, by distance or, with `--cell-growth propagation`, along the cheapest path over the hematoxylin plane ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)), and measures its compartments, with `--membrane-width-um` the membrane too ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
+| `classify` | `object.threshold_classes`: each cell is `negative`, `weak`, `moderate` or `strong` by the mean DAB of its `--compartment`: `nucleus`, `cytoplasm`, `cell` or `membrane` |
 | `score` | `object.score`: cells, positive cells, positivity, H-score and Allred score of each tissue region |
 
 The `nuclei` chain differs from the H&E chain in two places:
@@ -82,6 +82,11 @@ up to `--cell-radius-um` around it, and records the mean DAB of the nucleus, the
 the whole **cell**. `--compartment` picks the one that is graded: `nucleus` for a nuclear marker
 such as Ki-67, `cytoplasm` or `cell` for others. The cell is an approximation grown from the
 nucleus, not a segmentation of the cell body.
+
+With `--membrane-width-um` there is a fourth compartment, the **membrane**: a band of that width
+along the cell's edge, outside the nucleus. The cytoplasm then excludes the band, so the
+`cytoplasm.*` measurements change. The nucleus and the whole cell do not.
+`--compartment membrane` grades the band.
 
 ### 3.4 Growth mode (`--cell-growth`, `--cell-intensity-weight`)
 
@@ -221,6 +226,55 @@ a ceiling and with `--cell-intensity-ceiling 0.051`, the tissue's own value:
 6. Compare `cytoplasm.area` again. If cells have lost most of their cytoplasm, lower the weight. If
    no setting keeps the cytoplasm and stops at the gaps, use `distance`.
 
+### 3.5 Membrane (`--membrane-width-um`, `--membrane-threshold`)
+
+```
+python examples/ihc_scoring.py slide.svs --workspace ws --out out \
+    --roi 2200,4500,1000,1000 --membrane-width-um 1 --compartment membrane
+```
+
+**The band.** The width is converted to whole pixels, W, at least 1, and the script prints it as
+`membrane: <n> px`. A pixel of a cell outside its nucleus is membrane when the centre of some
+pixel that is not the cell's lies within W + 1/2 pixels of its own. Every such pixel counts: a
+neighbouring cell, ground beyond the radius or outside the tissue, a gap or a hole. A cell cut by
+the tissue outline therefore has membrane along the cut. The band is the rim of the cell as it was
+grown, not a detected membrane. `cells.csv` carries `membrane.area`, `membrane.plane.0.mean`
+(hematoxylin), `membrane.plane.1.mean` (DAB) and `membrane.completeness`.
+
+**Completeness.** The band is divided into 36 sectors of 10° around the centre of the nucleus. A
+sector counts as stained when its mean DAB reaches `--membrane-threshold`.
+`membrane.completeness` is the share of stained sectors among those that hold band pixels, from 0
+to 1. It is 0 for a band where no sector reaches the threshold. It is empty for a cell with no
+band pixel.
+
+**Worked example.** A synthetic, noise-free slide with 1 µm pixels holds three nuclei, all brown.
+A has a full DAB ring around it, B a half ring and C none. Each ring lies at the edge of the cell
+that `--cell-radius-um 12` grows. The nucleus has 93 pixels and the cell 909. With
+`--membrane-width-um 3` the band takes 300 of the 816 pixels outside the nucleus and leaves 516 as
+cytoplasm. The classes are those of `--compartment membrane` with the default cut-offs.
+
+| Cell | Ring | `membrane.completeness` | `membrane.plane.1.mean` | Class |
+|---|---|---|---|---|
+| A | full | 1.0 | 0.505 | `moderate` |
+| B | half | 0.5 | 0.296 | `weak` |
+| C | none | 0.0 | 0.097 | `negative` |
+
+A is not `strong`, because 120 of its 300 band pixels are plain tissue.
+
+**Choosing the width.** Set it at the membrane's thickness on the slide, about 0.5 to 1 µm. That
+is 2 to 4 px at 0.25 µm per pixel. A wider band takes in cytoplasm and dilutes the stain. A band
+wider than the cytoplasm leaves none: `cytoplasm.area` is 0. The limit is 32 px, and the script
+refuses a width above it.
+
+**Choosing the threshold.** Set `--membrane-threshold` between the DAB of the membrane in negative
+and in positive cells. `membrane.plane.1.mean` in `cells.csv` gives both. Do not set it at the
+positive value: a ring whose sectors sit at the threshold scores about one half. The default, 0.15,
+does not follow `--cutoffs`.
+
+**The grade does not use completeness.** It is recorded only, because a grade that combines the
+ring's completeness with its intensity needs an object rule over two measurements, which the
+classify stage does not have yet.
+
 ## 4. Output
 
 Everything goes to `--out`, which is created if it is missing.
@@ -309,9 +363,14 @@ the stages that depend on it.
 |---|---|
 | `--cutoffs`, `--compartment` | `classify`, `score` |
 | `--prefix` | `score` |
+| `--membrane-width-um` (when its pixel count changes), `--membrane-threshold` | `cells`, `classify`, `score` |
 | `--cell-radius-um`, `--cell-growth`, `--cell-intensity-weight`, `--cell-intensity-ceiling` | `cells`, `classify`, `score` |
 | a threshold option, `--nucleus-diameter-um` (when the derived pixel sizes change) | `nuclei`, `cells`, `classify`, `score` |
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
+
+A new `--membrane-width-um` or `--membrane-threshold` changes the `cells` stage. New cut-offs
+still do not. When you remove the width, `cells.csv` of the same workspace keeps the `membrane.*`
+columns, with empty fields.
 
 Use a separate workspace for each slide and scene.
 
@@ -343,11 +402,13 @@ Use a separate workspace for each slide and scene.
 | `--pixel-size-um` | the slide's, else 0.25 | Level-0 pixel width in µm |
 | `--slide-id` | empty | Id written in the exports; not patient-identifying |
 | `--cutoffs a,b,c` | 0.15,0.4,0.7 | DAB optical-density cut-offs ([section 5](#5-choosing-the-cut-offs)) |
-| `--compartment` | `nucleus` | `nucleus`, `cytoplasm` or `cell`: where the DAB is read |
+| `--compartment` | `nucleus` | `nucleus`, `cytoplasm`, `cell` or `membrane`: where the DAB is read; `membrane` requires `--membrane-width-um` |
 | `--cell-radius-um` | 3.0 | How far a cell reaches beyond its nucleus; the upper limit with `--cell-growth propagation` |
 | `--cell-growth` | `distance` | `distance` or `propagation`: how a cell grows from its nucleus ([section 3.4](#34-growth-mode---cell-growth---cell-intensity-weight)) |
 | `--cell-intensity-weight` | required with `propagation` | Cost of a change in hematoxylin, in pixels per unit of optical density; at least 0; refused with `distance` |
 | `--cell-intensity-ceiling` | none | With `propagation`, optional: hematoxylin optical density above which denser stain costs no more along the path; set it at the cytoplasm's typical value; any finite number; refused with `distance` |
+| `--membrane-width-um` | none | Width of the membrane band in µm; positive; at most 32 px after conversion, at least 1 px; with it `cytoplasm.*` exclude the band ([section 3.5](#35-membrane---membrane-width-um---membrane-threshold)) |
+| `--membrane-threshold` | 0.15 | DAB optical density that a sector's mean must reach to count as stained, for `membrane.completeness`; any finite number; refused without `--membrane-width-um` |
 | `--prefix` | `ki67` | Prefix of the score columns |
 | `--threshold-method` | `multi-otsu` | How the nucleus threshold is set; the methods are those of [nucleus_segmentation.py](nucleus_segmentation.md#5-choosing-the-threshold) |
 | `--hematoxylin-threshold` | — | Fixed nucleus cut-off; here in the optical density of hematoxylin **plus DAB** |
