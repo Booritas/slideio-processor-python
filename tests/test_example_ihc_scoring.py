@@ -193,7 +193,7 @@ def test_growth_options_refused(example, capsys, argv, message):
 
 
 def test_membrane_width_carries_the_three_keys(example, parse):
-    args = parse("--membrane-width-um", "1")
+    args = parse("--membrane-width-um", "1", "--cutoffs", "0.2,0.4,0.7")
     p = _expand_cells(example, args, membrane_width_px=4, membrane_threshold=args.membrane_threshold)
     assert p["membraneWidthPx"] == 4 and p["membranePlane"] == 1
     assert p["membraneThreshold"] == 0.15  # the default, not --cutoffs[0]
@@ -502,3 +502,144 @@ def test_mode_change_reruns_the_cells_stage(example, gap_slide, tmp_path, capsys
     assert_only_the_cells_reran(lines)
     assert "growth" not in parameters and "intensityWeight" not in parameters
     assert cells == first
+
+
+_RING_NUCLEI = {"A": (150, 300), "B": (300, 300), "C": (450, 300)}
+_RING_RADIUS = 12
+
+
+@pytest.fixture
+def ring_slide(tmp_path):
+    """A 600x600 RGB PNG: white, the gap slide's tissue square and three nuclei of radius 6 px in its
+    DAB brown, 150 px apart, so that no cell touches another. Around A a full ring of the same brown,
+    the pixels 14 to 16 px from the centre; around B its upper half (y above the centre's row);
+    nothing around C.
+
+    The cell radius counts from the nucleus's edge: at 12 px each cell is 35 px wide, 17 px either
+    side of the centre's column, and a band of 3 px along its edge holds most of the ring. Tissue
+    separates the ring from the nucleus. The nuclei stage finds each disc as in the gap slide, 93
+    pixels."""
+    from PIL import Image, ImageDraw
+
+    brown = (144, 86, 61)
+    image = Image.new("RGB", (600, 600), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 50, 549, 549), fill=(240, 190, 215))
+    for cx, cy in _RING_NUCLEI.values():
+        draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=brown)
+    ring = [(dx, dy) for dx in range(-16, 17) for dy in range(-16, 17)
+            if 14 ** 2 <= dx ** 2 + dy ** 2 <= 16 ** 2]
+    for name, pixels in (("A", ring), ("B", [(dx, dy) for dx, dy in ring if dy < 0])):
+        cx, cy = _RING_NUCLEI[name]
+        for dx, dy in pixels:
+            image.putpixel((cx + dx, cy + dy), brown)
+    path = tmp_path / "ring.png"
+    image.save(path)
+    return path
+
+
+def _ring_cells(example, slide, tmp_path, *more):
+    """The cells of A, B and C by name: the rows of cells.csv, the measurements as numbers. The
+    membrane's are None where cells.csv has no such column or an empty field."""
+    example.main(_argv(slide, tmp_path, "--cell-radius-um", str(_RING_RADIUS), *more))
+    with open(tmp_path / "out" / "cells.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+    assert len(rows) == 3
+
+    def membrane(row, name):
+        text = row.get(f"membrane.{name}", "")
+        return float(text) if text else None
+
+    cells = {}
+    for name, (cx, cy) in _RING_NUCLEI.items():
+        # the pixel size is 1 um, so centroid.x.um is in pixels
+        row = min(rows, key=lambda r: (float(r["centroid.x.um"]) - cx) ** 2
+                  + (float(r["centroid.y.um"]) - cy) ** 2)
+        cells[name] = {"left": float(row["bbox_x"]),
+                       "nucleus": float(row["nucleus.area"]),
+                       "cytoplasm": float(row["cytoplasm.area"]),
+                       "cytoplasm_dab": float(row["cytoplasm.plane.1.mean"]),
+                       "membrane": membrane(row, "area"),
+                       "membrane_dab": membrane(row, "plane.1.mean"),
+                       "completeness": membrane(row, "completeness"),
+                       "class": row["labels"]}
+    assert len({cell["left"] for cell in cells.values()}) == 3
+    return cells
+
+
+def test_full_half_and_no_ring_completeness(example, ring_slide, tmp_path):
+    plain = _ring_cells(example, ring_slide, tmp_path)
+    assert [cell["cytoplasm"] for cell in plain.values()] == [816, 816, 816]
+    assert "membrane." not in (tmp_path / "out" / "cells.csv").read_text(encoding="utf-8")
+
+    cells = _ring_cells(example, ring_slide, tmp_path, "--membrane-width-um", "3")
+    # 36 sectors of 10 degrees: A's ring stains them all, B's the 18 above the centre. C's band has
+    # pixels in every sector and DAB in none: 0, not empty.
+    assert [cell["completeness"] for cell in cells.values()] == [1.0, 0.5, 0.0]
+    # The three cells have one shape, so the rings change no area.
+    for name, cell in cells.items():
+        assert [cell["nucleus"], cell["cytoplasm"], cell["membrane"]] == [93, 516, 300]
+        # the band is taken out of the cytoplasm; the cell is as before
+        assert (cell["nucleus"] + cell["cytoplasm"] + cell["membrane"]
+                == plain[name]["nucleus"] + plain[name]["cytoplasm"])
+    # DAB is 0.77727 in the brown and 0.09666 in the tissue. Brown pixels in the band of 300:
+    # 180 of the full ring's 188, 88 of the half ring's 91, none of C.
+    assert [cell["membrane_dab"] for cell in cells.values()] == pytest.approx(
+        [0.50503, 0.29631, 0.09666], abs=1e-5)
+    # The other 8 and 3 are in the cytoplasm of 516, with the 36 px of the drawn disc (129 px)
+    # that the nuclei stage leaves out (it finds 93): 44, 39 and 36 brown pixels.
+    assert [cell["cytoplasm_dab"] for cell in cells.values()] == pytest.approx(
+        [0.15470, 0.14810, 0.14415], abs=1e-5)
+
+
+def test_membrane_compartment_grades_by_the_band(example, ring_slide, tmp_path):
+    width = "--membrane-width-um", "3"
+    # the default compartment is the nucleus, and the three nuclei are the same brown, 0.777
+    cells = _ring_cells(example, ring_slide, tmp_path, *width)
+    assert [cell["class"] for cell in cells.values()] == ["strong", "strong", "strong"]
+    # The band's means are 0.505, 0.296 and 0.097 against the default cut-offs 0.15, 0.4 and 0.7. A's
+    # ring is as brown as a nucleus, but 120 of the band's 300 pixels are tissue: not strong.
+    cells = _ring_cells(example, ring_slide, tmp_path, *width, "--compartment", "membrane")
+    assert [cell["class"] for cell in cells.values()] == ["moderate", "weak", "negative"]
+
+
+def test_width_change_reruns_the_cells_stage(example, ring_slide, tmp_path, capsys):
+    def run(*more):
+        capsys.readouterr()
+        cells = _ring_cells(example, ring_slide, tmp_path, *more)
+        lines = capsys.readouterr().out.splitlines()
+        with open(tmp_path / "out" / "ihc_pipeline.json", encoding="utf-8") as f:
+            stages = {stage["stage"]: stage for stage in json.load(f)["stages"]}
+        operations = {operation["name"]: operation["parameters"]
+                      for operation in stages["cells"]["pipeline"]["operations"]}
+        return cells, lines, operations["segment.expand_cells"]
+
+    def assert_reran(lines, cells_stage):
+        assert "stage tissue: up to date" in lines and "stage nuclei: up to date" in lines
+        assert f"stage cells: {cells_stage}" in lines
+        assert "stage classify: 0 objects written, 3 objects annotated" in lines
+        assert "stage score: 0 objects written, 1 objects annotated" in lines
+
+    keys = {"membraneWidthPx", "membranePlane", "membraneThreshold"}
+    width = "--membrane-width-um", "3"
+    first, _, parameters = run()
+    assert not keys & parameters.keys()
+
+    with_width, lines, parameters = run(*width)
+    assert_reran(lines, "3 objects written")
+    assert {key: parameters[key] for key in keys} == {
+        "membraneWidthPx": 3, "membranePlane": 1, "membraneThreshold": 0.15}
+    assert with_width["A"]["completeness"] == 1.0
+
+    # The threshold is a fixed default, not the first cut-off, so the cells stay as they are.
+    cells, lines, parameters = run(*width, "--cutoffs", "0.2,0.4,0.7")
+    assert_reran(lines, "up to date")
+    assert parameters["membraneThreshold"] == 0.15
+    assert cells == with_width
+
+    # The workspace keeps the membrane columns in cells.csv, with empty fields: None, as in first.
+    cells, lines, parameters = run()
+    assert_reran(lines, "3 objects written")
+    assert not keys & parameters.keys()
+    assert cells == first
+    assert all(cell["membrane"] is None and cell["completeness"] is None for cell in cells.values())
