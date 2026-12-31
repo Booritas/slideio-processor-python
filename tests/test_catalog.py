@@ -36,9 +36,9 @@ def test_catalog_lists_every_registered_operation_in_order():
         assert isinstance(schema["properties"], dict)
 
 
-def test_registered_rules_names_the_two_rules():
+def test_registered_rules_names_the_three_rules():
     # The catalog keeps rules in a map: name order.
-    assert registered_rules() == ["object.score", "object.threshold_classes"]
+    assert registered_rules() == ["object.neighbours", "object.score", "object.threshold_classes"]
 
 
 def test_describe_a_rule():
@@ -46,6 +46,13 @@ def test_describe_a_rule():
     assert entry["kind"] == "objectRule"
     assert set(entry["parameters"]["properties"]) == {"cells", "classes", "classMeasurement", "bins",
                                                       "positiveFrom", "prefix", "minimumCells"}
+
+
+def test_describe_the_neighbours_rule():
+    entry = describe("object.neighbours")
+    assert entry["kind"] == "objectRule"
+    assert set(entry["parameters"]["properties"]) == {"radiusPx", "layer", "label", "labelledBy",
+                                                      "classMeasurement", "prefix"}
 
 
 def test_describe_one_builtin():

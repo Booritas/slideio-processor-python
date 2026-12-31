@@ -476,6 +476,16 @@ def _rule_int(key, value):
     return value
 
 
+def _rule_real(key, value):
+    """value, a finite number above 0, as a float."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(f"ObjectRule: parameter {key!r} must be a number, got {_describe(value)}")
+    number = float(_rule_parameter(key, value))
+    if number <= 0:
+        raise InvalidArgumentError(f"ObjectRule: parameter {key!r} must be positive, got {value!r}")
+    return number
+
+
 def _rule_list(key, value, kind, what):
     """value, an iterable whose items are all of kind, as a list."""
     if not isinstance(value, (str, bytes)):
@@ -564,6 +574,24 @@ class ObjectRule:
             "positiveFrom": _rule_int("positiveFrom", positive_from),
             "classMeasurement": _rule_text(class_measurement, "parameter 'classMeasurement'"),
             "minimumCells": _rule_int("minimumCells", minimum_cells)})
+
+    @staticmethod
+    def neighbours(radius_px, *, layer="", label="", labelled_by="", class_measurement="class",
+                   prefix="neighbours") -> "ObjectRule":
+        """object.neighbours: records on each selected object <prefix>.count and .touching, the
+        objects within radius_px level-0 pixels of its outline and those at distance 0, and,
+        when the count is above 0, <prefix>.distance and .centroidDistance to the nearest, with
+        .um twins when the pixel size is known. label counts only one class and needs
+        labelled_by, a threshold_classes stage in the stage's depends_on, and a pool layer
+        other than the selected one must be in the stage's reads_layers."""
+        parameters = {
+            "radiusPx": _rule_real("radiusPx", radius_px),
+            "classMeasurement": _rule_text(class_measurement, "parameter 'classMeasurement'"),
+            "prefix": _rule_text(prefix, "parameter 'prefix'")}
+        for key, value in (("layer", layer), ("label", label), ("labelledBy", labelled_by)):
+            if _rule_text(value, f"parameter {key!r}"):
+                parameters[key] = value
+        return ObjectRule("object.neighbours", parameters)
 
     def to_dict(self) -> dict:
         """{"name": ..., "parameters": ...}, the lists as new lists."""

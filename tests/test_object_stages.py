@@ -100,6 +100,35 @@ def test_rule_to_dict():
         "classMeasurement": "class", "minimumCells": 1}
 
 
+def test_neighbours_rule_to_dict():
+    assert ObjectRule.neighbours(10).to_dict() == {
+        "name": "object.neighbours",
+        "parameters": {"radiusPx": 10.0, "classMeasurement": "class", "prefix": "neighbours"}}
+    assert ObjectRule.neighbours(10) == ObjectRule.neighbours(10.0)
+    assert type(ObjectRule.neighbours(10).parameters["radiusPx"]) is float
+    assert ObjectRule.neighbours(0.5).to_dict()["parameters"]["radiusPx"] == 0.5
+    full = ObjectRule.neighbours(12.5, layer="lymphocytes", label="positive", labelled_by="classify",
+                                 class_measurement="class", prefix="til")
+    assert full.to_dict()["parameters"] == {
+        "radiusPx": 12.5, "layer": "lymphocytes", "label": "positive", "labelledBy": "classify",
+        "classMeasurement": "class", "prefix": "til"}
+
+
+@pytest.mark.parametrize("build, error, named", [
+    (lambda: ObjectRule.neighbours(True), TypeError, "True"),
+    (lambda: ObjectRule.neighbours("10"), TypeError, "'10'"),
+    (lambda: ObjectRule.neighbours(float("nan")), InvalidArgumentError, "non-finite"),
+    (lambda: ObjectRule.neighbours(0), InvalidArgumentError, "must be positive, got 0"),
+    (lambda: ObjectRule.neighbours(-1.5), InvalidArgumentError, "must be positive, got -1.5"),
+    (lambda: ObjectRule.neighbours(10, label=5), TypeError, "5"),
+    (lambda: ObjectRule.neighbours(10, prefix=None), TypeError, "None"),
+])
+def test_neighbours_rule_arguments_are_checked(build, error, named):
+    with pytest.raises(error, match="^ObjectRule: ") as info:
+        build()
+    assert named in str(info.value)
+
+
 def test_rule_parameters_are_copied():
     classes = ["a", "b"]
     parameters = {"classes": classes}
