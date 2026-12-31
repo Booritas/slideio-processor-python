@@ -190,9 +190,10 @@ def test_neighbour_class_change_reruns_only_the_stage(example, ring_slide, tmp_p
     lines = run(*membrane, "--neighbour-class", "weak", "--cutoffs", "0.2,0.4,0.7")
     assert "stage classify: 0 objects written, 3 objects annotated" in lines
     assert "stage neighbours: 0 objects written, 3 objects annotated" in lines
-    # Without a class the stage does not depend on the classifier.
+    # Without a class the stage does not depend on the classifier: new cut-offs leave it alone.
     run(*membrane)
-    lines = run(*membrane, "--cutoffs", "0.15,0.4,0.7")
+    lines = run(*membrane, "--cutoffs", "0.2,0.4,0.7")
+    assert "stage classify: 0 objects written, 3 objects annotated" in lines
     assert "stage neighbours: up to date" in lines
 
 
