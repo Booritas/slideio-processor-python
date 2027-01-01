@@ -470,6 +470,12 @@ print(result.objects_annotated, result.objects_skipped)
   it has one or `assign_parent` is False. The regions layer must be in `reads_layers` and, to be a
   parent, an ancestor of the selected layer. `ObjectQuery.attachment` selects objects with or
   without a parent (`AttachmentFilter`).
+  `ObjectRule.density` (`object.density`) bins the selected objects by anchor point into square
+  cells, sized by `cell_size_um` or `cell_size_px` (one of the two; micrometres need the pixel
+  size), and writes per cell the `count`, the `density` per mm² (needs the pixel size), or the
+  `sum` or `mean` of `measurement` to the stage's `writes_raster`, a `float64` raster of one
+  plane. With `asserted_by` the measurement is the one that stage, listed in `depends_on`,
+  asserted; without it, the object's producer's. Empty cells hold 0, or NaN for `mean`.
   `ObjectRule(name, parameters)` spells any rule that `registered_rules()` lists; an unknown
   name fails when the stage runs.
 - **Dependencies.** A stage depends on the stages that write its selection's layer. Name a

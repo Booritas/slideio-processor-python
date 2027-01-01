@@ -655,6 +655,37 @@ class ObjectRule:
             parameters["maximumDistancePx"] = _rule_real("maximumDistancePx", maximum_distance_px)
         return ObjectRule("object.relate", parameters)
 
+    @staticmethod
+    def density(*, cell_size_um=0.0, cell_size_px=0, statistic="count", measurement="",
+                asserted_by="") -> "ObjectRule":
+        """object.density: bins the selected objects by anchor point into square cells of
+        cell_size_um (or cell_size_px, one of the two) and writes, to the stage's writes_raster
+        (Float64, 1 plane), per cell: "count" of objects, "density" per mm², or the "sum" or
+        "mean" of measurement (asserted by the stage asserted_by, which depends_on must list,
+        or by the objects' producer when asserted_by is ""). Empty cells hold 0 (NaN for "mean").
+        The grid starts at the scene origin; the last row and column may be partial cells."""
+        where = "ObjectRule.density"
+        # 0 is the library's "not given", so neither _rule_real nor _rule_int checks these.
+        if isinstance(cell_size_um, bool) or not isinstance(cell_size_um, numbers.Real):
+            raise TypeError(f"{where}: cell_size_um must be a number, got {_describe(cell_size_um)}")
+        size_um = float(_rule_parameter("cellSizeUm", cell_size_um))
+        if size_um < 0:
+            raise InvalidArgumentError(f"{where}: cell_size_um must be 0 or above, got {cell_size_um!r}")
+        if isinstance(cell_size_px, bool) or not isinstance(cell_size_px, numbers.Integral):
+            raise TypeError(f"{where}: cell_size_px must be an int, got {_describe(cell_size_px)}")
+        if cell_size_px < 0:
+            raise InvalidArgumentError(f"{where}: cell_size_px must be 0 or above, got {cell_size_px!r}")
+        choices = ("count", "density", "sum", "mean")
+        if _rule_text(statistic, "parameter 'statistic'") not in choices:
+            raise InvalidArgumentError(
+                f"{where}: statistic must be one of {', '.join(map(repr, choices))}, got {statistic!r}")
+        return ObjectRule("object.density", {
+            "cellSizeUm": size_um,
+            "cellSizePx": cell_size_px,
+            "statistic": statistic.capitalize(),
+            "measurement": _rule_text(measurement, "parameter 'measurement'"),
+            "assertedBy": _rule_text(asserted_by, "parameter 'assertedBy'")})
+
     def to_dict(self) -> dict:
         """{"name": ..., "parameters": ...}, the lists as new lists."""
         return {"name": self.name,

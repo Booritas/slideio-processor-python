@@ -3,7 +3,9 @@
 nuclei_workspace holds nine discs of radius 40 centred on (100 + 200i, 100 + 200j)."""
 from fractions import Fraction
 
+import numpy
 import pytest
+from PIL import Image
 
 from slideio_processor import (
     AttachmentFilter,
@@ -18,6 +20,7 @@ from slideio_processor import (
     Workspace,
 )
 from support.imports import square, write_geojson
+from support.tiled_tiff import write_tiled_rgb
 from support.workspaces import nuclei_definition, nuclei_spec
 
 
@@ -346,3 +349,74 @@ def test_relate_is_stale_with_the_regions(blob_slide, tmp_path):
         ws.run_stage("nuclei")
         ws.run_stage("relate")
         assert _by_parent(ws) == ([1, 1, 4], [3])
+
+
+def test_density_rule_to_dict():
+    rule = ObjectRule.density(cell_size_um=100.0, statistic="density")
+    assert rule.to_dict() == {"name": "object.density", "parameters": {
+        "cellSizeUm": 100.0, "cellSizePx": 0, "statistic": "Density", "measurement": "", "assertedBy": ""}}
+    rule = ObjectRule.density(cell_size_px=200, statistic="mean", measurement="area", asserted_by="measure")
+    assert rule.to_dict()["parameters"] == {"cellSizeUm": 0.0, "cellSizePx": 200, "statistic": "Mean",
+                                            "measurement": "area", "assertedBy": "measure"}
+    assert ObjectRule.density(cell_size_px=1, statistic="count").parameters["statistic"] == "Count"
+    assert ObjectRule.density(cell_size_px=1, statistic="sum").parameters["statistic"] == "Sum"
+
+
+@pytest.mark.parametrize("kwargs, error, named", [
+    ({"cell_size_px": -1}, InvalidArgumentError, "cell_size_px must be 0 or above, got -1"),
+    ({"cell_size_um": -0.5}, InvalidArgumentError, "cell_size_um must be 0 or above, got -0.5"),
+    ({"statistic": "max"}, InvalidArgumentError,
+     "statistic must be one of 'count', 'density', 'sum', 'mean', got 'max'"),
+    ({"statistic": "Count"}, InvalidArgumentError, "got 'Count'"),
+    ({"statistic": None}, TypeError, "statistic"),
+    ({"cell_size_px": 2.5}, TypeError, "cell_size_px"),
+    ({"cell_size_px": True}, TypeError, "cell_size_px"),
+    ({"cell_size_um": True}, TypeError, "cell_size_um"),
+    ({"cell_size_um": "10"}, TypeError, "cell_size_um"),
+    ({"cell_size_um": float("nan")}, InvalidArgumentError, "non-finite"),
+    ({"measurement": 5}, TypeError, "measurement"),
+    ({"asserted_by": None}, TypeError, "assertedBy"),
+])
+def test_density_rule_arguments_are_checked(kwargs, error, named):
+    with pytest.raises(error, match="^ObjectRule") as info:
+        ObjectRule.density(**kwargs)
+    assert named in str(info.value)
+
+
+def test_density_stage_writes_its_raster(nuclei_workspace):
+    ws = nuclei_workspace
+    ws.declare_raster("density", "float64")
+    ws.declare_stage(StageDefinition("density", selects_objects=ObjectQuery(layer="nuclei"),
+                                     object_rule=ObjectRule.density(cell_size_px=200), writes_raster="density"))
+    result = ws.run_stage("density")
+    assert result.objects_annotated == 9
+    assert [r for r in ws.rasters if r.name == "density"][0].populated
+    record = [s for s in ws.describe()["stages"] if s["name"] == "density"][0]["record"]
+    assert record["writesRaster"] == "density"
+
+
+def test_density_stage_without_writes_raster_is_refused(nuclei_workspace):
+    ws = nuclei_workspace
+    ws.declare_stage(StageDefinition("density", selects_objects=ObjectQuery(layer="nuclei"),
+                                     object_rule=ObjectRule.density(cell_size_px=200)))
+    with pytest.raises(StageError, match="object.density writes a raster, which the stage does not declare "
+                                         "with writesRaster"):
+        ws.run_stage("density")
+
+
+def test_density_in_um_needs_a_pixel_size(blob_slide, tmp_path):
+    # blob_slide reports 72 dpi, SlideIO's default for a PNG; the TIFF writer records no resolution.
+    with Image.open(blob_slide) as image:
+        write_tiled_rgb(tmp_path / "unscaled.svs", numpy.asarray(image))
+    with Workspace.create(tmp_path / "unscaled_ws", tmp_path / "unscaled.svs") as ws:
+        assert ws.describe()["pixelSize"]["um"] == 0
+        ws.declare_layer("nuclei")
+        ws.declare_stage(nuclei_definition())
+        ws.run_stage("nuclei")
+        ws.declare_raster("density", "float64")
+        ws.declare_stage(StageDefinition("density", selects_objects=ObjectQuery(layer="nuclei"),
+                                         object_rule=ObjectRule.density(cell_size_um=2000.0),
+                                         writes_raster="density"))
+        with pytest.raises(StageError, match="object.density: parameter 'cellSizeUm' needs the workspace's "
+                                             "pixel size"):
+            ws.run_stage("density")
