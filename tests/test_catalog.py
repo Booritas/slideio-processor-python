@@ -21,7 +21,7 @@ from support.pipelines import one_stage_pipeline
 _KEYS = ["name", "kind", "description", "arity", "supportedTypes", "requiresUniformTypes", "halo", "producesObjects",
          "isDeterministic", "origin", "correctnessReference", "complexityNote", "outputPlaneCount", "figuresFor",
          "parameters"]
-_RULE_KEYS = ["name", "kind", "description", "correctnessReference", "figuresFor", "parameters"]
+_RULE_KEYS = ["name", "kind", "description", "correctnessReference", "writesRaster", "figuresFor", "parameters"]
 
 
 def test_catalog_lists_every_registered_operation_in_order():
@@ -37,9 +37,10 @@ def test_catalog_lists_every_registered_operation_in_order():
         assert isinstance(schema["properties"], dict)
 
 
-def test_registered_rules_names_the_four_rules():
+def test_registered_rules_names_the_five_rules():
     # The catalog keeps rules in a map: name order.
-    assert registered_rules() == ["object.neighbours", "object.relate", "object.score", "object.threshold_classes"]
+    assert registered_rules() == ["object.density", "object.neighbours", "object.relate", "object.score",
+                                  "object.threshold_classes"]
 
 
 def test_describe_a_rule():
