@@ -377,9 +377,37 @@ With `--neck-ratio 1` the same crop gives `81 added by splits, 3 kept whole`. Th
 decides how many clumps are cut; a higher value also cuts a single elongated nucleus, so
 check an overlay before raising it.
 
-`added by splits` is `refined - (raw - removed)`. `kept whole` counts clumps the neck test
-refused. `oversize` counts raw nuclei wider or taller than the largest object the stage refines
-(six nucleus radii, and at least `--max-nucleus-size-um`); they pass through unrefined. In
+**Merging fragments.** The watershed can also cut one nucleus into pieces.
+`--merge-distance-um` glues such pieces back together; without it nothing is merged.
+
+```
+python examples/nucleus_segmentation.py slide.svs --workspace ws --out out --refine --merge-distance-um 1
+```
+
+- A raw nucleus of at most `--fragment-area-factor` (default 0.5) times the median area is a
+  **fragment**. Only fragments merge, never normal-sized neighbours. The factor must be below
+  `--clump-area-factor`. Equal halves of a nucleus need a factor of 0.6 or more.
+- Two fragments merge when they lie at most `--merge-distance-um` apart, edge to edge. The
+  distance is counted in horizontal and vertical pixel steps, so a diagonal gap counts as
+  longer than it looks. It is rounded to whole pixels, at least one, and capped at the
+  largest object the stage refines.
+- Across a gap, the script also tests the blurred hematoxylin on the straight path between
+  the two fragments. Its lowest value must be at least `--merge-bridge-fraction` (default 0.5)
+  of the hematoxylin in the fragment pixels beside the path; 0 merges on distance alone.
+- **Touching fragments always merge**, whatever the bridge fraction, because there is no path
+  between them to test. Only a lower `--fragment-area-factor` keeps two small touching nuclei
+  apart.
+- A third nucleus on the path keeps two fragments apart. Merging is transitive: a chain of
+  fragments becomes one nucleus.
+- The fragments action runs no further segmentation, so a merged group is kept whole.
+
+The summary line then has one more figure, `<m> merged away`, after `removed`: the raw
+nuclei that disappeared into merged ones, the members of each group less one.
+
+`added by splits` is `refined - (raw - removed - merged)`, where `merged` is 0 without
+`--merge-distance-um`. `kept whole` counts clumps the neck test refused. `oversize` counts raw nuclei wider or taller than the largest object the stage refines
+(six nucleus radii, and at least `--max-nucleus-size-um`); they pass through unrefined. A
+merged group that large also stays as it was, and each of its members is counted. In
 brightfield with the default `--remove-large-areas` no raw nucleus is that large, so it stays 0.
 
 Check the effect with `--overlay`: the raw nuclei are drawn first in red, the refined ones
@@ -393,9 +421,10 @@ Notes:
   change that alters the raw nuclei changes the median and runs it again.
 - The refinement stage holds a whole clump and its surroundings in memory, so with
   `--refine` the tile may be smaller than without (the script prints both halos).
-- Without `--refine`, `--clump-area-factor` and `--neck-ratio` are refused, and the output is
-  the same as before. Running without `--refine` in a workspace refined earlier replaces the
-  stages again; the `nuclei_raw` stage stays in the workspace but is left out of
+- Without `--refine`, `--clump-area-factor`, `--neck-ratio`, `--merge-distance-um`,
+  `--merge-bridge-fraction` and `--fragment-area-factor` are refused, and the output is the
+  same as before. The last two also need `--merge-distance-um`. Running without `--refine` in
+  a workspace refined earlier replaces the stages again; the `nuclei_raw` stage stays in the workspace but is left out of
   `nuclei_pipeline.json`, and an earlier `nuclei_raw.geojson` in `--out` is not removed.
 - The refinement selects clumps by area only. A selection by stain intensity (to remove
   pale non-nuclei) would need the hematoxylin mean per raw nucleus, which the watershed
@@ -678,8 +707,9 @@ the micrometre values of the CSV and GeoJSON follow the new slide's metadata, wh
 pipeline's pixel parameters assume <v>.
 
 With `--refine`, the clump bound in the file is a fixed area from the first slide's median
-raw nucleus (an `atLeast` area bound on the `clumps` query). On a slide with other nucleus
-sizes, regenerate the file there with the script.
+raw nucleus (an `atLeast` area bound on the `clumps` query). With `--merge-distance-um`, the
+fragment bound is one too (an `atMost` area bound on the `fragments` query). On a slide with
+other nucleus sizes, regenerate the file there with the script.
 
 With `--seeds blob` the file holds four stages, five with `--refine`. Stages that an earlier run
 in the other seeding mode left in the workspace are not in the file. The blob scales and the
@@ -760,6 +790,9 @@ python examples/nucleus_segmentation.py TCGA-AO-A0J2-01A-01-BSA.tif --workspace 
 | `--refine` | off | Brightfield: refine the nuclei, splitting clumps ([section 6.3](#63-refinement---refine)) |
 | `--clump-area-factor` | 1.8 | With `--refine`: a clump is at least this times the median area (above 1) |
 | `--neck-ratio` | 0.85 | With `--refine`: largest cut width per narrower piece width kept as a split (0 to 1) |
+| `--merge-distance-um` | off | With `--refine`: merge fragments at most this far apart, edge to edge; rounded to whole pixels, at least 1, and capped at the largest object refined |
+| `--merge-bridge-fraction` | 0.5 | With `--merge-distance-um`: hematoxylin on the path across a gap per hematoxylin beside it needed to merge (0 to 1); touching fragments always merge |
+| `--fragment-area-factor` | 0.5 | With `--merge-distance-um`: a fragment is at most this times the median area (below `--clump-area-factor`) |
 | `--slide-id` | empty | Id written in the exports; not patient-identifying |
 | `--overlay` | off | Write `nuclei_overlay.png` (needs `--roi` and Pillow) |
 

@@ -402,7 +402,8 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
   distance of each other (the Manhattan gap in analysis-level pixels; 0 merges touching
   objects) become one object before its chain runs. `minimum_bridge_intensity_fraction` above
   0 also asks the first plane along the straight path between two objects to be at least that
-  fraction of the neighbouring object pixels, and needs a distance of at least 1. An action
+  fraction of the neighbouring object pixels, and needs a distance of at least 1. Touching
+  objects have no path between them, so they merge at every fraction. An action
   with a distance and no operations keeps each merged group whole instead of removing it.
   `merged_objects` counts the objects merging took away.
 - **Measurements to select on.** `PlaneMean` (a measurement kind a segmenter records when

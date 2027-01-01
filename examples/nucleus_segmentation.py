@@ -34,10 +34,12 @@ from the library's built-in operations:
            marker per peak (segment.watershed), and the split is kept where the clump is
            narrow at the cut (--neck-ratio, 0.85). With --merge-distance-um (brightfield,
            with --refine) a raw nucleus at most --fragment-area-factor (0.5) times the median
-           area is a fragment; two fragments at most that far apart, edge to edge, whose
-           blurred hematoxylin along the path between them is at least
-           --merge-bridge-fraction (0.5) of the hematoxylin beside it are merged into one
-           nucleus (equal halves of a nucleus need --fragment-area-factor 0.6 or more).
+           area is a fragment; two fragments at most that far apart, edge to edge, counted
+           in horizontal and vertical pixel steps, whose blurred hematoxylin along the path
+           between them is at least --merge-bridge-fraction (0.5) of the hematoxylin beside
+           it are merged into one nucleus (equal halves of a nucleus need
+           --fragment-area-factor 0.6 or more). Touching fragments have no path between them
+           and are merged at every fraction.
            Every other raw nucleus passes through unchanged. The script prints
              refinement: <raw> raw -> <refined> nuclei: <r> removed, <m> merged away,
              <a> added by splits, <k> kept whole, <o> oversize
@@ -681,7 +683,8 @@ def refine_stage(roi, pixel_um, args, median_area_px):
     the split is kept where the clump is narrow enough at the cut (--neck-ratio). Every other
     raw nucleus passes through unchanged. With --merge-distance-um, the raw nuclei of at most
     --fragment-area-factor times the median area are fragments, merged where they lie that
-    close and the stain continues between them (--merge-bridge-fraction)."""
+    close and the stain continues between them (--merge-bridge-fraction). Touching fragments
+    have no gap to test and are merged at every fraction."""
     q = refine_parameters(pixel_um, args, median_area_px)
     clumps = RefineAction("clumps", operations=[
         ("pixel.distance_weight", {"maximumDistancePx": q["distance"]}),
@@ -973,13 +976,16 @@ def build_parser():
                              f"(default {DEFAULT_NECK_RATIO}; 1 accepts every split)")
     parser.add_argument("--merge-distance-um", type=_positive_float("--merge-distance-um"),
                         help="with --refine: glue raw nuclei the watershed cut apart back together "
-                             "when they lie at most this far apart, edge to edge, and the stain "
-                             "continues between them (default: no merging)")
+                             "when they lie at most this far apart, edge to edge, counted in "
+                             "horizontal and vertical pixel steps, and the stain continues "
+                             "between them; rounded to whole pixels, at least one, and capped "
+                             "at the largest object refined (default: no merging)")
     parser.add_argument("--merge-bridge-fraction", type=_merge_bridge_fraction,
                         help="with --merge-distance-um: the blurred hematoxylin along the path "
                              "between two fragments must be at least this fraction of the "
                              "hematoxylin in the fragments beside it, 0 to 1 (default "
-                             f"{DEFAULT_MERGE_BRIDGE_FRACTION}; 0 merges on distance alone)")
+                             f"{DEFAULT_MERGE_BRIDGE_FRACTION}; 0 merges on distance alone; "
+                             "touching fragments merge at every fraction)")
     parser.add_argument("--fragment-area-factor", type=_positive_float("--fragment-area-factor"),
                         help="with --merge-distance-um: a raw nucleus at most this many times the "
                              "median nucleus area is a fragment that may be merged (default "

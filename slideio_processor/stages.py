@@ -144,7 +144,8 @@ class RefineAction:
     within that distance, with the first plane along the straight path between them at least
     minimum_bridge_intensity_fraction of the neighbouring object pixels, become one object
     before the chain runs, and an action with a distance and no operations keeps the merged
-    group whole instead of removing it. See the library's docs/algorithms/object-merging.md.
+    group whole instead of removing it. Touching objects have no path between them, so they
+    merge at every fraction. See the library's docs/algorithms/object-merging.md.
 
     Python operations cannot be part of a chain: the library runs it inside its own block
     evaluation, on worker threads. Pass a list of actions to PipelineSpec.add as actions=.

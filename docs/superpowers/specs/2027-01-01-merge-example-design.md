@@ -37,8 +37,8 @@ they are.
    (a bool is a TypeError "RefineAction: merge_distance_px must be an int or None, got ...")
    from 0 to 4096 (`InvalidArgumentError` "RefineAction: merge_distance_px must be from 0 to
    4096, got ..."; 4096 is the library's largest `maximumObjectSizePx`, the library refuses a
-   distance above the stage's own at declare); `minimum_bridge_intensity_fraction` a number
-   (TypeError "... must be a number, got ..."), finite, from 0 to 1 (`InvalidArgumentError`
+   distance above the stage's own when the stage runs); `minimum_bridge_intensity_fraction` a
+   number (TypeError "... must be a number, got ..."), finite, from 0 to 1 (`InvalidArgumentError`
    "... must be from 0 to 1, got ..."), and when above 0 needs a distance of at least 1
    (`InvalidArgumentError` "RefineAction: minimum_bridge_intensity_fraction needs
    merge_distance_px of at least 1"). `to_dict` adds `"mergeDistancePx"` only when the
@@ -98,7 +98,7 @@ they are.
      merged (`merged_objects == 1`, the count one lower) and with 0.9 not merged
      (`merged_objects == 0`); `SlideRun`'s `StageResult.merged_objects` equal to the
      workspace's in the pipeline-file round trip; a library refusal (distance above
-     `maximumObjectSizePx`) surfacing at declare with the library's text.
+     `maximumObjectSizePx`) surfacing at `run_stage` as a `StageError` with the library's text.
    - `tests/test_example_nucleus_segmentation.py`: parser tests (defaults, the three options
      refused without `--refine`, the two refused without `--merge-distance-um`, the ranges,
      the factor order); a `fragmented_slide` fixture (the clumped slide's tissue square and
@@ -149,3 +149,14 @@ The gap colour of the fragment fixture (it must threshold as background under
 `--hematoxylin-threshold 0.3`, keep the two discs apart through the blur, and carry some of
 the discs' blurred hematoxylin along the path, so that fraction 0 merges and fraction 1 does
 not); the library's exact refusal text for an over-long distance.
+
+## As built
+
+- A merge distance above the stage's `maximumObjectSizePx` is not refused at declare. It
+  surfaces at `run_stage` as a `StageError` with the library's text.
+- The fragment fixture's gap colour is (150, 115, 185). It merges up to a bridge fraction of
+  about 0.60.
+- The manual `examples/nucleus_segmentation.md` was missed by part 6 (Docs) and was updated in
+  the fix wave after the final review.
+- Touching fragments merge at every bridge fraction (the library tests intensity only across a
+  gap). This is documented, with a test.
