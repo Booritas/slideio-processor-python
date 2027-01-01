@@ -17,6 +17,7 @@ from slideio_processor import (
     StageDefinition,
     Workspace,
 )
+from slideio_processor.workspace import _native
 from support.tiled_tiff import write_tiled_scn
 from support.workspaces import nuclei_definition
 
@@ -69,6 +70,16 @@ def test_read_raster_outside_the_scene_reads_zero(nuclei_workspace):
     before = nuclei_workspace.read_raster("density", rect=(-1, -1, 2, 2))
     assert before.rect == (-200, -200, 400, 400)
     assert before.samples.tolist() == [[0, 0], [0, 1]]
+
+
+def test_grid_span_at_fractional_scales():
+    # The samples are the grid's cells, not ceil(601 / 2.3) = 262.
+    assert _native._grid_span(0, 600, 2.3) == (0, 601, 261)
+    # 349 / (349 / 174) is just above 174, and 11 * (50 / 11) just above 50: neither adds a cell or a pixel.
+    assert _native._grid_span(0, 349, 349 / 174) == (0, 349, 174)
+    assert _native._grid_span(0, 50, 50 / 11) == (0, 50, 11)
+    assert _native._grid_span(0, 600, 200.0) == (0, 600, 3)
+    assert _native._grid_span(150, 250, 200.0) == (0, 400, 2)
 
 
 def test_read_raster_is_relative_to_the_scene(blob_slide, tmp_path):

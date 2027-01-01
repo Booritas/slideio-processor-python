@@ -121,10 +121,15 @@ def read_raster(self, name, *, rect=None) -> RasterBlock:
   resampling within a pixel of them (my call, from the builder check: exact samples for every
   raster would need the library to expose the y scale or the page size; refusing fractional
   scales would make most coarse rasters unreadable). The docstring says so.
-- Rounding: with `s = scale`, `x0 = floor(floor(x / s) * s)`, `x1 = ceil(ceil((x + width) / s) * s)`,
-  the same for y (whole pixels, grid-aligned); `cols = ceil((x1 - x0) / s)`,
-  `rows = ceil((y1 - y0) / s)`; the returned `rect` is `(x0, y0, x1 - x0, y1 - y0)`. Samples
-  outside the raster's extent read 0, as the library's source does.
+- Rounding: by grid index. With `s = scale`, `c0 = gridFloor(x / s)` and
+  `c1 = gridCeil((x + width) / s)` are the first cell and the one past the last; `cols = c1 - c0`,
+  `x0 = gridFloor(c0 * s)`, `x1 = gridCeil(c1 * s)` (whole pixels), and the same for y and `rows`.
+  The returned `rect` is `(x0, y0, x1 - x0, y1 - y0)`. The count is not taken from `x1 - x0`, whose
+  rounding to whole pixels can add a cell at a fractional scale (600 pixels at 2.3: 261 cells, not
+  262). `gridFloor` and `gridCeil` give the nearest integer when the value is within a relative
+  1e-9 of it, else the floor or the ceiling: the stored scale is a quotient of integers, so
+  `W / (W / n)` can land just above `n`, and `n * (W / n)` just above `W`. Samples outside the
+  raster's extent read 0, as the library's source does.
 - The native call refuses before allocating when `rows * cols * planes * itemsize` exceeds
   the configuration's `memory_ceiling_bytes` (`Workspace::configuration()`; the message names
   the bytes needed and the ceiling), as `InvalidArgumentError`.

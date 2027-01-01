@@ -448,6 +448,10 @@ class Workspace:
         A raster a stage wrote at a coarser level may have a fractional scale, or one that differs
         along y; its samples are then a nearest resampling, within a pixel of the stored ones.
 
+        The raster is read as it is when the call starts. A drop or a re-run of its stage that
+        races the call can give zeros or the earlier grid: do not read a raster while its stage
+        runs.
+
         InvalidArgumentError is raised for an unknown raster, one no stage has written, a bad
         rect, and a read that needs more bytes than the configuration's memory_ceiling_bytes."""
         handle = self._handle()

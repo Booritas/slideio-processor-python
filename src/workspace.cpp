@@ -1,6 +1,7 @@
 // Workspace: _Workspace (the library's Workspace, shared), its five ways to open, and its
-// layers and rasters by name, the samples of a raster, and its JSON summary. Every call that reaches the library runs with the GIL released;
-// Python objects are read before and built after.
+// layers and rasters by name, the samples of a raster, and its JSON summary. Every call that
+// reaches the library runs with the GIL released; Python objects are read before and built
+// after.
 #include "bindings.hpp"
 #include "python_runtime.hpp"
 
@@ -184,13 +185,28 @@ struct GridSpan {
     double samples;
 };
 
-// Rounds [from, from + length) outward to the raster's grid of `scale` pixels per sample.
+// Whether `value` is an integer but for rounding error. A stored scale is a quotient of
+// integers, so W / (W / n) can land just above n, and n * (W / n) just above W. The library's
+// raster reader uses the same tolerance to choose a page.
+bool isNearInteger(double value) {
+    return std::abs(value - std::round(value)) <= 1e-9 * std::abs(value);
+}
+
+double gridFloor(double value) { return isNearInteger(value) ? std::round(value) : std::floor(value); }
+
+double gridCeil(double value) { return isNearInteger(value) ? std::round(value) : std::ceil(value); }
+
+// Rounds [first, last) outward to the raster's grid of `scale` pixels per sample. The samples
+// are counted by grid index: the ends, rounded to whole pixels, can span a fraction more.
+GridSpan gridSpan(double first, double last, double scale) {
+    const double firstCell = gridFloor(first / scale);
+    const double lastCell = gridCeil(last / scale);
+    return {gridFloor(firstCell * scale), gridCeil(lastCell * scale), lastCell - firstCell};
+}
+
 GridSpan gridSpan(int64_t from, int64_t length, double scale) {
     const double first = static_cast<double>(from);
-    const double last = first + static_cast<double>(length);
-    const double begin = std::floor(std::floor(first / scale) * scale);
-    const double end = std::ceil(std::ceil(last / scale) * scale);
-    return {begin, end, std::ceil((end - begin) / scale)};
+    return gridSpan(first, first + static_cast<double>(length), scale);
 }
 
 // Whether a span's ends are integers a double holds exactly.
@@ -300,6 +316,20 @@ void bindWorkspace(py::module_& m) {
             return ringsToPython(rings);
         },
         py::arg("path"));
+
+    // read_raster's rounding along one axis, for the tests: (x0, x1, count) of [begin, end).
+    m.def(
+        "_grid_span",
+        [](int64_t begin, int64_t end, double scale) {
+            if (!(scale > 0.0) || !std::isfinite(scale) || end <= begin) {
+                refuse("a grid span needs begin < end and a scale above 0");
+            }
+            const GridSpan span = gridSpan(static_cast<double>(begin), static_cast<double>(end), scale);
+            if (!isExact(span) || span.samples > 9007199254740992.0) refuse("the grid span is out of range");
+            return py::make_tuple(static_cast<int64_t>(span.begin), static_cast<int64_t>(span.end),
+                                  static_cast<int64_t>(span.samples));
+        },
+        py::arg("begin"), py::arg("end"), py::arg("scale"));
 
     py::class_<sp::Workspace, WorkspaceHolder>(m, "_Workspace")
         .def_static(
