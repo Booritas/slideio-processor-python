@@ -405,10 +405,12 @@ The summary line then has one more figure, `<m> merged away`, after `removed`: t
 nuclei that disappeared into merged ones, the members of each group less one.
 
 `added by splits` is `refined - (raw - removed - merged)`, where `merged` is 0 without
-`--merge-distance-um`. `kept whole` counts clumps the neck test refused. `oversize` counts raw nuclei wider or taller than the largest object the stage refines
-(six nucleus radii, and at least `--max-nucleus-size-um`); they pass through unrefined. A
-merged group that large also stays as it was, and each of its members is counted. In
-brightfield with the default `--remove-large-areas` no raw nucleus is that large, so it stays 0.
+`--merge-distance-um`. `kept whole` counts clumps the neck test refused. `oversize` counts
+raw nuclei wider or taller than the largest object the stage refines (six nucleus radii, and
+at least `--max-nucleus-size-um`); they pass through unrefined. A merged group that large
+also stays as it was, and each of its members is counted. In brightfield with the default
+`--remove-large-areas` no raw nucleus is that large, so without merging it stays 0; a long
+chain of merged fragments can reach it.
 
 Check the effect with `--overlay`: the raw nuclei are drawn first in red, the refined ones
 over them in green. Where the two agree only green shows; a red outline left visible marks a
