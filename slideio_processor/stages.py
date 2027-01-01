@@ -656,6 +656,42 @@ class ObjectRule:
         return ObjectRule("object.relate", parameters)
 
     @staticmethod
+    def overlap(layer, *, label="", labelled_by="", class_measurement="class", prefix="overlap",
+                minimum_iou=0.0, assign_parent=False) -> "ObjectRule":
+        """object.overlap: compares each selected object with the objects of layer, by the
+        level-0 pixels whose centre lies inside their outlines. It records on every selected
+        object with an outline <prefix>.count, the objects that share a pixel with it, .iou,
+        the intersection over union with the best match, .fraction, the share of the object
+        that the best match holds, and .covered, the share that all of them hold together.
+        Below minimum_iou the best match does not count: .iou and .fraction are 0 and it
+        becomes no parent. With assign_parent, the best match becomes the parent of an object
+        that has none. The layer must be in the stage's reads_layers, not be the selected one
+        and, with assign_parent, be an ancestor of it.
+        label alone counts the objects of layer whose own label it is; with labelled_by, a
+        threshold_classes stage in the stage's depends_on, those that stage put in that
+        class."""
+        parameters = {
+            "layer": _rule_text(layer, "parameter 'layer'"),
+            "classMeasurement": _rule_text(class_measurement, "parameter 'classMeasurement'"),
+            "prefix": _rule_text(prefix, "parameter 'prefix'")}
+        if not layer:
+            raise InvalidArgumentError("ObjectRule: parameter 'layer' must not be empty")
+        if isinstance(minimum_iou, bool) or not isinstance(minimum_iou, numbers.Real):
+            raise TypeError(f"ObjectRule: parameter 'minimumIoU' must be a number, got {_describe(minimum_iou)}")
+        share = float(_rule_parameter("minimumIoU", minimum_iou))
+        if not 0 <= share <= 1:
+            raise InvalidArgumentError(
+                f"ObjectRule: parameter 'minimumIoU' must be between 0 and 1, got {minimum_iou!r}")
+        parameters["minimumIoU"] = share
+        if not isinstance(assign_parent, bool):
+            raise TypeError(f"ObjectRule: parameter 'assignParent' must be a bool, got {_describe(assign_parent)}")
+        parameters["assignParent"] = assign_parent
+        for key, value in (("label", label), ("labelledBy", labelled_by)):
+            if _rule_text(value, f"parameter {key!r}"):
+                parameters[key] = value
+        return ObjectRule("object.overlap", parameters)
+
+    @staticmethod
     def density(*, cell_size_um=0.0, cell_size_px=0, statistic="count", measurement="",
                 asserted_by="") -> "ObjectRule":
         """object.density: bins the selected objects by anchor point into square cells of

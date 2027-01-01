@@ -37,10 +37,10 @@ def test_catalog_lists_every_registered_operation_in_order():
         assert isinstance(schema["properties"], dict)
 
 
-def test_registered_rules_names_the_five_rules():
+def test_registered_rules_names_the_six_rules():
     # The catalog keeps rules in a map: name order.
-    assert registered_rules() == ["object.density", "object.neighbours", "object.relate", "object.score",
-                                  "object.threshold_classes"]
+    assert registered_rules() == ["object.density", "object.neighbours", "object.overlap", "object.relate",
+                                  "object.score", "object.threshold_classes"]
 
 
 def test_describe_a_rule():
@@ -91,6 +91,41 @@ def test_relate_rule_to_dict():
     (lambda: ObjectRule.relate("t", prefix=None), TypeError, "None"),
 ])
 def test_relate_rule_arguments_are_checked(build, error, named):
+    with pytest.raises(error, match="^ObjectRule: ") as info:
+        build()
+    assert named in str(info.value)
+
+
+def test_describe_the_overlap_rule():
+    entry = describe("object.overlap")
+    assert entry["kind"] == "objectRule"
+    assert set(entry["parameters"]["properties"]) == {"layer", "label", "labelledBy", "classMeasurement",
+                                                      "prefix", "minimumIoU", "assignParent"}
+
+
+def test_overlap_rule_to_dict():
+    assert ObjectRule.overlap("annotations").to_dict() == {
+        "name": "object.overlap",
+        "parameters": {"layer": "annotations", "classMeasurement": "class", "prefix": "overlap",
+                       "minimumIoU": 0.0, "assignParent": False}}
+    full = ObjectRule.overlap("annotations", label="Tumour", labelled_by="classify", prefix="ov",
+                              minimum_iou=0.5, assign_parent=True)
+    assert full.to_dict()["parameters"] == {
+        "layer": "annotations", "classMeasurement": "class", "prefix": "ov", "minimumIoU": 0.5,
+        "assignParent": True, "label": "Tumour", "labelledBy": "classify"}
+    assert type(ObjectRule.overlap("annotations", minimum_iou=1).parameters["minimumIoU"]) is float
+
+
+@pytest.mark.parametrize("build, error, named", [
+    (lambda: ObjectRule.overlap(""), InvalidArgumentError, "layer"),
+    (lambda: ObjectRule.overlap(5), TypeError, "5"),
+    (lambda: ObjectRule.overlap("a", assign_parent=1), TypeError, "1"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=True), TypeError, "True"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=1.5), InvalidArgumentError, "must be between 0 and 1, got 1.5"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=-0.1), InvalidArgumentError, "must be between 0 and 1, got -0.1"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=float("nan")), InvalidArgumentError, "non-finite"),
+])
+def test_overlap_rule_arguments_are_checked(build, error, named):
     with pytest.raises(error, match="^ObjectRule: ") as info:
         build()
     assert named in str(info.value)
