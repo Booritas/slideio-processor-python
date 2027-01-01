@@ -193,12 +193,16 @@ NUCLEI = "nuclei"
 # With --refine: the watershed's nuclei, before refinement (a primitive layer, so that every
 # refined nucleus records the raw object it came from).
 RAW = "nuclei_raw"
+# With --merge-distance-um: the refinement's selection of raw nuclei that may be merged.
+FRAGMENTS = "fragments"
 # With --seeds blob: the stained areas and the one-pixel seeds the nuclei stage reads.
 MASK = "nuclei_mask"
 SEEDS = "nuclei_seeds"
 # --refine's defaults, from the library's refinement spike (an H&E lymphoid aggregate).
 DEFAULT_CLUMP_AREA_FACTOR = 1.8
 DEFAULT_NECK_RATIO = 0.85
+DEFAULT_MERGE_BRIDGE_FRACTION = 0.5
+DEFAULT_FRAGMENT_AREA_FACTOR = 0.5
 ASSUMED_PIXEL_UM = 0.25
 
 
@@ -556,22 +560,31 @@ def refine_parameters(pixel_um, args, median_area_px):
     through as oversize; a piece is at least the stage's minimum area, which would drop it."""
     p = nuclei_parameters(pixel_um, args)
     r = p["radius"]
+    object_size = min(4096, max(math.ceil(6 * r), p["spacing"]))
+    merge_distance = None
+    if args.merge_distance_um is not None:
+        # The library refuses a merge distance above the largest object refined.
+        merge_distance = min(object_size, max(1, round(args.merge_distance_um / pixel_um)))
     return {
-        "object_size": min(4096, max(math.ceil(6 * r), p["spacing"])),
+        "object_size": object_size,
         "distance": math.ceil(r),
         "marker_distance": max(1, round(0.4 * r)),
         "spacing": math.ceil(3 * r),
         "minimum_area": p["minimum_area"],
         "clump_area": args.clump_area_factor * median_area_px,
         "minimum_piece_area": max(p["minimum_area"], round(0.3 * median_area_px)),
+        "merge_distance": merge_distance,
+        "fragment_area": args.fragment_area_factor * median_area_px,
     }
 
 
 def refine_halo_px(pixel_um, args):
     """The refinement stage's halo: the largest object plus its action chain's halo
-    (distance_weight's maximumDistancePx, watershed's 4 * spacing + 1 with Drop)."""
+    (distance_weight's maximumDistancePx, watershed's 4 * spacing + 1 with Drop), and with
+    merging twice the merge distance and 4."""
     q = refine_parameters(pixel_um, args, 0.0)
-    return q["object_size"] + q["distance"] + 4 * q["spacing"] + 1
+    merging = 0 if q["merge_distance"] is None else 2 * q["merge_distance"] + 4
+    return q["object_size"] + q["distance"] + 4 * q["spacing"] + 1 + merging
 
 
 def chain_head(roi, mode, channel, sigma):
@@ -660,7 +673,9 @@ def refine_stage(roi, pixel_um, args, median_area_px):
     of at least --clump-area-factor times the median area is a clump: the hematoxylin under
     it, weighted by the distance to its edge, is flooded again from one marker per peak, and
     the split is kept where the clump is narrow enough at the cut (--neck-ratio). Every other
-    raw nucleus passes through unchanged."""
+    raw nucleus passes through unchanged. With --merge-distance-um, the raw nuclei of at most
+    --fragment-area-factor times the median area are fragments, merged where they lie that
+    close and the stain continues between them (--merge-bridge-fraction)."""
     q = refine_parameters(pixel_um, args, median_area_px)
     clumps = RefineAction("clumps", operations=[
         ("pixel.distance_weight", {"maximumDistancePx": q["distance"]}),
@@ -668,18 +683,25 @@ def refine_stage(roi, pixel_um, args, median_area_px):
                                "maximumMarkerSpacingPx": q["spacing"],
                                "unreachedForeground": "Drop"})],
         minimum_piece_area_px=q["minimum_piece_area"], maximum_neck_ratio=args.neck_ratio)
+    actions = [clumps]
+    if q["merge_distance"] is not None:
+        # No operations: each merged group is kept whole.
+        actions.append(RefineAction(FRAGMENTS, merge_distance_px=q["merge_distance"],
+                                    minimum_bridge_intensity_fraction=args.merge_bridge_fraction))
     spec = (PipelineSpec(analysis_level=0, roi=roi)
             # The action chain receives these planes: hematoxylin (flooded) and eosin.
             .add("pixel.stain_deconvolution")
             .add("pixel.gaussian_blur", sigma=BLUR_SIGMA)     # fixed: not --blur-sigma-px
             .add("segment.refine_objects", auxiliaryName="all", maximumObjectSizePx=q["object_size"],
                  oversizeObjects="Keep", minimumAreaPx=q["minimum_area"], measurements="Area,Perimeter",
-                 actions=[clumps]))
+                 actions=actions))
     anchor = LayerRasterContent.OBJECT_ANCHOR
-    return StageDefinition(
-        NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=RAW,
-        reads_layers_as_raster={"all": (RAW, anchor),
-                                "clumps": (ObjectQuery(layer=RAW, at_least={"area": q["clump_area"]}), anchor)})
+    rasters = {"all": (RAW, anchor),
+               "clumps": (ObjectQuery(layer=RAW, at_least={"area": q["clump_area"]}), anchor)}
+    if q["merge_distance"] is not None:
+        rasters[FRAGMENTS] = (ObjectQuery(layer=RAW, at_most={"area": q["fragment_area"]}), anchor)
+    return StageDefinition(NUCLEI, spec, writes_layers=(NUCLEI,), restrict_to_layer=RAW,
+                           reads_layers_as_raster=rasters)
 
 
 def without_stages(pipeline, keep):
@@ -764,6 +786,16 @@ def _neck_ratio(text):
     return value
 
 
+def _merge_bridge_fraction(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 0 <= value <= 1:      # NaN fails both comparisons
+        raise argparse.ArgumentTypeError(f"must be from 0 to 1, got {text}")
+    return value
+
+
 def _seed_floor(text):
     try:
         value = float(text)
@@ -802,13 +834,30 @@ class _Parser(argparse.ArgumentParser):
                 self.error(f"--seed-floor must not be negative, got {parsed.seed_floor:g}")
         if not parsed.refine:
             for option, value in (("--clump-area-factor", parsed.clump_area_factor),
-                                  ("--neck-ratio", parsed.neck_ratio)):
+                                  ("--neck-ratio", parsed.neck_ratio),
+                                  ("--merge-distance-um", parsed.merge_distance_um),
+                                  ("--merge-bridge-fraction", parsed.merge_bridge_fraction),
+                                  ("--fragment-area-factor", parsed.fragment_area_factor)):
                 if value is not None:
                     self.error(f"{option} applies only with --refine")
+        if parsed.merge_distance_um is None:
+            for option, value in (("--merge-bridge-fraction", parsed.merge_bridge_fraction),
+                                  ("--fragment-area-factor", parsed.fragment_area_factor)):
+                if value is not None:
+                    self.error(f"{option} needs --merge-distance-um")
         if parsed.clump_area_factor is None:
             parsed.clump_area_factor = DEFAULT_CLUMP_AREA_FACTOR
         if parsed.neck_ratio is None:
             parsed.neck_ratio = DEFAULT_NECK_RATIO
+        if parsed.merge_bridge_fraction is None:
+            parsed.merge_bridge_fraction = DEFAULT_MERGE_BRIDGE_FRACTION
+        if parsed.fragment_area_factor is None:
+            parsed.fragment_area_factor = DEFAULT_FRAGMENT_AREA_FACTOR
+        # A clump is split and a fragment merged: no raw nucleus may be both.
+        if (parsed.merge_distance_um is not None
+                and parsed.fragment_area_factor >= parsed.clump_area_factor):
+            self.error("--fragment-area-factor must be below --clump-area-factor "
+                       f"({parsed.clump_area_factor:g})")
         return parsed
 
 
@@ -916,6 +965,20 @@ def build_parser():
                         help="with --refine: keep a split only where the clump is at most this "
                              "fraction as wide at the cut as its narrowest piece, 0 to 1 "
                              f"(default {DEFAULT_NECK_RATIO}; 1 accepts every split)")
+    parser.add_argument("--merge-distance-um", type=_positive_float("--merge-distance-um"),
+                        help="with --refine: glue raw nuclei the watershed cut apart back together "
+                             "when they lie at most this far apart, edge to edge, and the stain "
+                             "continues between them (default: no merging)")
+    parser.add_argument("--merge-bridge-fraction", type=_merge_bridge_fraction,
+                        help="with --merge-distance-um: the blurred hematoxylin along the path "
+                             "between two fragments must be at least this fraction of the "
+                             "hematoxylin in the fragments beside it, 0 to 1 (default "
+                             f"{DEFAULT_MERGE_BRIDGE_FRACTION}; 0 merges on distance alone)")
+    parser.add_argument("--fragment-area-factor", type=_positive_float("--fragment-area-factor"),
+                        help="with --merge-distance-um: a raw nucleus at most this many times the "
+                             "median nucleus area is a fragment that may be merged (default "
+                             f"{DEFAULT_FRAGMENT_AREA_FACTOR}; equal halves need 0.6 or more); "
+                             "must be below --clump-area-factor")
     parser.add_argument("--overlay", action="store_true",
                         help="write nuclei_overlay.png of the --roi region (needs Pillow)")
     return parser
@@ -1068,9 +1131,12 @@ def main(argv=None):
             if result is None:
                 print(f"refinement: {raw} raw -> {refined} nuclei (up to date)")
             else:
-                added = refined - (raw - result.removed_objects)
+                merging = args.merge_distance_um is not None
+                merged = result.merged_objects if merging else 0
+                added = refined - (raw - result.removed_objects - merged)
+                merged_away = f"{merged} merged away, " if merging else ""
                 print(f"refinement: {raw} raw -> {refined} nuclei: {result.removed_objects} removed, "
-                      f"{added} added by splits, {result.kept_whole_objects} kept whole, "
+                      f"{merged_away}{added} added by splits, {result.kept_whole_objects} kept whole, "
                       f"{result.oversize_objects} oversize")
 
         # No measurement is registered until a nucleus is written, so count first.

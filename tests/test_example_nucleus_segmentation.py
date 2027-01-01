@@ -414,7 +414,9 @@ def test_refine_defaults(parse):
     assert parse().refine is False
 
 
-@pytest.mark.parametrize("option, value", [("--clump-area-factor", "2"), ("--neck-ratio", "0.5")])
+@pytest.mark.parametrize("option, value", [
+    ("--clump-area-factor", "2"), ("--neck-ratio", "0.5"), ("--merge-distance-um", "1"),
+    ("--merge-bridge-fraction", "0.3"), ("--fragment-area-factor", "0.6")])
 def test_refine_options_need_refine(example, blob_slide, tmp_path, capsys, option, value):
     argv = [str(blob_slide), "--workspace", str(tmp_path / "ws"), "--out", str(tmp_path / "out"), option, value]
     with pytest.raises(SystemExit) as exc:
@@ -427,13 +429,78 @@ def test_refine_options_need_refine(example, blob_slide, tmp_path, capsys, optio
 
 @pytest.mark.parametrize("option, value", [
     ("--clump-area-factor", "1"), ("--clump-area-factor", "0.5"), ("--clump-area-factor", "nan"),
-    ("--clump-area-factor", "inf"), ("--neck-ratio", "-0.1"), ("--neck-ratio", "1.5"), ("--neck-ratio", "nan")])
+    ("--clump-area-factor", "inf"), ("--neck-ratio", "-0.1"), ("--neck-ratio", "1.5"), ("--neck-ratio", "nan"),
+    ("--merge-distance-um", "0"), ("--merge-distance-um", "nan"), ("--merge-bridge-fraction", "1.5"),
+    ("--merge-bridge-fraction", "-0.1"), ("--fragment-area-factor", "0")])
 def test_refine_option_ranges(parse, capsys, option, value):
+    # The merging options are only accepted beside --merge-distance-um.
+    merging = option in ("--merge-bridge-fraction", "--fragment-area-factor")
+    extra = ["--merge-distance-um=1"] if merging else []
     with pytest.raises(SystemExit) as exc:
-        parse("--refine", f"{option}={value}")
+        parse("--refine", *extra, f"{option}={value}")
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert option in err and "unrecognized" not in err
+
+
+def test_merge_defaults(parse):
+    args = parse("--refine")
+    assert args.merge_distance_um is None
+    assert args.merge_bridge_fraction == 0.5
+    assert args.fragment_area_factor == 0.5
+    args = parse("--refine", "--merge-distance-um", "1")
+    assert args.merge_distance_um == 1.0
+    assert args.merge_bridge_fraction == 0.5
+    assert args.fragment_area_factor == 0.5
+
+
+@pytest.mark.parametrize("option, value", [("--merge-bridge-fraction", "0.3"), ("--fragment-area-factor", "0.6")])
+def test_merge_options_need_merge_distance(parse, capsys, option, value):
+    with pytest.raises(SystemExit) as exc:
+        parse("--refine", option, value)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert option in err and "--merge-distance-um" in err and "unrecognized" not in err
+
+
+def test_fragment_factor_must_be_below_the_clump_factor(parse, capsys):
+    with pytest.raises(SystemExit) as exc:
+        parse("--refine", "--merge-distance-um", "1", "--fragment-area-factor", "1.8")
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "--fragment-area-factor" in err and "--clump-area-factor" in err and "unrecognized" not in err
+
+
+def test_refine_stage_with_merging(example, parse):
+    args = parse("--refine", "--merge-distance-um", "1", "--pixel-size-um", "0.25")
+    definition = example.refine_stage(None, 0.25, args, 1000.0)
+    assert set(definition.reads_layers_as_raster) == {"all", "clumps", "fragments"}
+    query, _ = definition.reads_layers_as_raster["fragments"]
+    assert query.at_most == {"area": 500.0}
+    actions = json.loads(definition.pipeline.operations[-1][1]["actions"])
+    assert len(actions) == 2
+    assert actions[1] == {"select": "fragments", "operations": [], "minimumPieceAreaPx": 0,
+                          "maximumNeckRatio": 1.0, "mergeDistancePx": 4,
+                          "minimumBridgeIntensityFraction": 0.5}
+
+    plain = example.refine_stage(None, 0.25, parse("--refine", "--pixel-size-um", "0.25"), 1000.0)
+    assert set(plain.reads_layers_as_raster) == {"all", "clumps"}
+    text = plain.pipeline.operations[-1][1]["actions"]
+    assert len(json.loads(text)) == 1
+    assert "mergeDistancePx" not in text
+
+
+def test_merge_distance_is_capped_at_the_object_size(example, parse):
+    args = parse("--refine", "--merge-distance-um", "1000", "--pixel-size-um", "0.25")
+    q = example.refine_parameters(0.25, args, 1000.0)
+    assert q["merge_distance"] == q["object_size"]
+
+
+def test_refine_halo_with_merging(example, parse):
+    merging = parse("--refine", "--merge-distance-um", "1")
+    plain = parse("--refine")
+    # 1 um is 4 px: twice the distance and 4.
+    assert example.refine_halo_px(0.25, merging) == example.refine_halo_px(0.25, plain) + 12
 
 
 def test_refine_refused_in_fluorescence(example, blob_slide, tmp_path):
