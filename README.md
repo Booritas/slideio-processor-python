@@ -221,8 +221,8 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   slide.
 - **Declarations.** Layers and rasters are named by `str`. Declaring one again with the same
   definition is accepted and changes nothing; another definition raises
-  `InvalidArgumentError`. `Workspace.open_read_only` takes no writer lock; it refuses every
-  declare and drop.
+  `InvalidArgumentError`. A raster has one writer: give each stage that writes one its own.
+  `Workspace.open_read_only` takes no writer lock; it refuses every declare and drop.
 - **Closing.** A closed workspace still answers `path`, `slide_path`, `scene_index`,
   `read_only` and `closed`; every other member raises `IoError`, and so does the next fetch of
   a result iterator that outlived it.
@@ -269,8 +269,14 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
 - **Measurement values only.** Records, batches and DataFrames carry measurement values as
   `float`, without units (the CSV export carries the units). A measurement an object lacks is
   `NaN` in batches and DataFrames and absent from a record.
-- **No raster read-back.** Rasters are declared, written by stages and exported as TIFF;
-  reading one into NumPy is not offered yet.
+- **Reading a raster.** `ws.read_raster(name, rect=None)` returns a `RasterBlock`: `samples`, a
+  NumPy array `(rows, cols)`, or `(planes, rows, cols)` for several planes; `rect`, the area they
+  cover; and `scale`, the level-0 pixels per sample. The `rect` argument is `(x, y, width, height)`
+  in level-0 pixels relative to the scene (default: the whole scene), rounded outward to whole
+  samples; samples outside the raster are 0. A raster written at level 0, such as a density grid,
+  is returned exactly; one written at a coarser level may be resampled, nearest, within a pixel.
+  A read that needs more than the configuration's `memory_ceiling_bytes` raises
+  `InvalidArgumentError`, as does a raster no stage has written.
 - **Exports.** `export` writes the same files a `SlideRun` with the same `ExportSpec` writes,
   and works on a read-only workspace. A label mask holds each object's label value; the
   built-in operations attach no labels, so their objects rasterise as 0.

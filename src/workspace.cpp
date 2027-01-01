@@ -1,14 +1,18 @@
 // Workspace: _Workspace (the library's Workspace, shared), its five ways to open, and its
-// layers and rasters by name and its JSON summary. Every call that reaches the library runs with the GIL released;
+// layers and rasters by name, the samples of a raster, and its JSON summary. Every call that reaches the library runs with the GIL released;
 // Python objects are read before and built after.
 #include "bindings.hpp"
 #include "python_runtime.hpp"
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
 #include <slideio/processor/config/configuration.hpp>
+#include <slideio/processor/core/block_view.hpp>
 #include <slideio/processor/core/data_type.hpp>
 #include <slideio/processor/core/error.hpp>
+#include <slideio/processor/core/flow.hpp>
+#include <slideio/processor/core/geometry.hpp>
 #include <slideio/processor/core/ids.hpp>
 #include <slideio/processor/run/workspace_summary.hpp>
 #include <slideio/processor/storage/geojson_import.hpp>
@@ -19,16 +23,17 @@
 #include <slideio/processor/workspace/layer_lifecycle.hpp>
 #include <slideio/processor/workspace/workspace.hpp>
 
+#include <slideio/slideio/scene.hpp>
+
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
-
-namespace slideio {
-class Scene;
-} // namespace slideio
 
 namespace {
 
@@ -159,6 +164,92 @@ void declareRaster(sp::Workspace& workspace, const std::string& name, sp::DataTy
         return;
     }
     rasters.declare(sp::RasterDeclaration(name.c_str(), type, planes));
+}
+
+// The scene's width and height in level-0 pixels. getRect()'s x and y, which place the scene
+// in its slide, are left out: objects and raster tiles are relative to the scene, whose origin
+// is (0, 0) (the library's RuleContext::sceneRect() ruling, library commit 5b02f0b).
+std::pair<int64_t, int64_t> sceneSize(sp::Workspace& workspace) {
+    const ScenePointer scene = workspace.scene();
+    if (!scene) throw sp::IoError("Workspace: the workspace is closed");
+    const std::tuple<int, int, int, int> rect = scene->getRect();
+    return {std::get<2>(rect), std::get<3>(rect)};
+}
+
+// Where a raster is read along one axis: whole level-0 pixels [begin, end) and the samples over
+// them. Doubles, so that no rectangle overflows before its size is checked.
+struct GridSpan {
+    double begin;
+    double end;
+    double samples;
+};
+
+// Rounds [from, from + length) outward to the raster's grid of `scale` pixels per sample.
+GridSpan gridSpan(int64_t from, int64_t length, double scale) {
+    const double first = static_cast<double>(from);
+    const double last = first + static_cast<double>(length);
+    const double begin = std::floor(std::floor(first / scale) * scale);
+    const double end = std::ceil(std::ceil(last / scale) * scale);
+    return {begin, end, std::ceil((end - begin) / scale)};
+}
+
+// Whether a span's ends are integers a double holds exactly.
+bool isExact(const GridSpan& span) {
+    constexpr double kLimit = 9007199254740992.0;  // 2^53
+    return span.begin >= -kLimit && span.end <= kLimit;
+}
+
+struct RasterRead {
+    sp::RasterId id;
+    sp::DataType type;
+    int32_t planes;
+    int64_t rows;
+    int64_t columns;
+    sp::Rect64 rect;
+    double scale;
+};
+
+// Plans the read of raster `name` over `rect`, refusing it before anything is allocated.
+RasterRead planRead(sp::Workspace& workspace, const std::string& name, const sp::Rect64& rect) {
+    const sp::RasterRegistry& rasters = workspace.store()->rasters();
+    sp::RasterId id;
+    if (!rasters.find(name.c_str(), id)) refuse("the workspace has no raster '" + name + "'");
+    if (!rasters.isPopulated(id)) refuse("the raster '" + name + "' has not been written");
+    const sp::DataType type = rasters.planeType(id);
+    const int32_t planes = rasters.planeCount(id);
+    const double scale = rasters.writtenScale(id);
+    const GridSpan x = gridSpan(rect.x, rect.width, scale);
+    const GridSpan y = gridSpan(rect.y, rect.height, scale);
+    if (!isExact(x) || !isExact(y)) refuse("the rectangle to read the raster '" + name + "' over is out of range");
+    const double bytes = y.samples * x.samples * planes * static_cast<double>(sp::dataTypeSizeBytes(type));
+    const int64_t ceiling = workspace.configuration().memoryCeilingBytes();
+    if (bytes > static_cast<double>(ceiling)) {
+        char needed[64];
+        std::snprintf(needed, sizeof(needed), "%.0f", bytes);
+        refuse("reading the raster '" + name + "' needs " + needed + " bytes; the memory ceiling is " +
+               std::to_string(ceiling) + " bytes");
+    }
+    const auto left = static_cast<int64_t>(x.begin);
+    const auto top = static_cast<int64_t>(y.begin);
+    return RasterRead{id,
+                      type,
+                      planes,
+                      static_cast<int64_t>(y.samples),
+                      static_cast<int64_t>(x.samples),
+                      sp::Rect64{left, top, static_cast<int64_t>(x.end) - left, static_cast<int64_t>(y.end) - top},
+                      scale};
+}
+
+// Reads the planned samples into `data`, planes x rows x columns without gaps. Needs no GIL.
+void readSamples(sp::Workspace& workspace, const RasterRead& read, char* data) {
+    const int64_t rowBytes = read.columns * static_cast<int64_t>(sp::dataTypeSizeBytes(read.type));
+    std::vector<sp::BlockPlane> planes;
+    planes.reserve(static_cast<size_t>(read.planes));
+    for (int32_t p = 0; p < read.planes; ++p) {
+        planes.push_back(sp::BlockPlane{data + p * read.rows * rowBytes, read.type, rowBytes, p});
+    }
+    sp::BlockView view(read.columns, read.rows, read.rect, 0, planes.data(), read.planes);
+    workspace.store()->rasters().sourceFor(read.id)->fillTile(view);
 }
 
 // A workspace over the overload with or without a pixel size override (the library has a
@@ -307,6 +398,29 @@ void bindWorkspace(py::module_& m) {
                 declareRaster(self, name, dataTypeOf(dtype), planes);
             },
             py::arg("name"), py::arg("dtype"), py::arg("planes"), Release())
+        .def("scene_size", &sceneSize, Release())
+        // (samples of shape (planes, rows, columns), x, y, width, height, scale)
+        .def(
+            "read_raster",
+            [](sp::Workspace& self, const std::string& name, int64_t x, int64_t y, int64_t width, int64_t height) {
+                RasterRead read{};
+                {
+                    py::gil_scoped_release release;
+                    read = planRead(self, name, sp::Rect64{x, y, width, height});
+                }
+                py::array samples(py::dtype(numpyName(read.type)),
+                                  std::vector<py::ssize_t>{static_cast<py::ssize_t>(read.planes),
+                                                           static_cast<py::ssize_t>(read.rows),
+                                                           static_cast<py::ssize_t>(read.columns)});
+                auto* data = static_cast<char*>(samples.mutable_data());
+                {
+                    py::gil_scoped_release release;
+                    readSamples(self, read, data);
+                }
+                return py::make_tuple(samples, read.rect.x, read.rect.y, read.rect.width, read.rect.height,
+                                      read.scale);
+            },
+            py::arg("name"), py::arg("x"), py::arg("y"), py::arg("width"), py::arg("height"))
         .def(
             "describe",
             [](sp::Workspace& self) {

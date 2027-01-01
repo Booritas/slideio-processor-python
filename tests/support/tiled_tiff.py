@@ -8,11 +8,27 @@ import struct
 
 import numpy
 
-_SHORT, _LONG = 3, 4
+_ASCII, _SHORT, _LONG = 2, 3, 4
 
 
-def write_tiled_rgb(path, pixels, tile=1024):
-    """Writes `pixels`, a (height, width, 3) uint8 array, as a TIFF with tile x tile tiles."""
+def write_tiled_scn(path, pixels, origin, tile=1024):
+    """Writes `pixels` as a one-scene Leica SCN file (name it *.scn) whose scene lies at
+    `origin`, (x, y) in its own pixels of 500 nm, within the slide."""
+    height, width = pixels.shape[:2]
+    nm = 500
+    write_tiled_rgb(path, pixels, tile, description=(
+        '<?xml version="1.0"?><scn><collection><image name="placed">'
+        f'<pixels sizeX="{width}" sizeY="{height}">'
+        f'<dimension sizeX="{width}" sizeY="{height}" r="0" ifd="0"/></pixels>'
+        f'<view sizeX="{width * nm}" sizeY="{height * nm}" '
+        f'offsetX="{origin[0] * nm}" offsetY="{origin[1] * nm}"/>'
+        '<scanSettings><objectiveSettings><objective>20</objective></objectiveSettings></scanSettings>'
+        '</image></collection></scn>'))
+
+
+def write_tiled_rgb(path, pixels, tile=1024, description=None):
+    """Writes `pixels`, a (height, width, 3) uint8 array, as a TIFF with tile x tile tiles,
+    and `description`, when given, as its ImageDescription."""
     pixels = numpy.ascontiguousarray(pixels, dtype=numpy.uint8)
     height, width, planes = pixels.shape
     assert planes == 3
@@ -30,7 +46,10 @@ def write_tiled_rgb(path, pixels, tile=1024):
     bits_offset = position
     tile_offsets_offset = bits_offset + 6
     counts_offset = tile_offsets_offset + 4 * len(tiles)
-    ifd_offset = counts_offset + 4 * len(tiles)
+    text_offset = counts_offset + 4 * len(tiles)
+    text = b"" if description is None else description.encode("ascii") + b"\x00"
+    text += b"\x00" * (len(text) % 2)  # the directory starts on an even offset
+    ifd_offset = text_offset + len(text)
 
     entries = [
         (256, _LONG, 1, width),
@@ -38,6 +57,7 @@ def write_tiled_rgb(path, pixels, tile=1024):
         (258, _SHORT, 3, bits_offset),
         (259, _SHORT, 1, 1),  # no compression
         (262, _SHORT, 1, 2),  # RGB
+        *([(270, _ASCII, len(text), text_offset)] if text else []),
         (277, _SHORT, 1, 3),
         (284, _SHORT, 1, 1),  # interleaved
         (322, _LONG, 1, tile),
@@ -52,6 +72,7 @@ def write_tiled_rgb(path, pixels, tile=1024):
         f.write(struct.pack("<3H", 8, 8, 8))
         f.write(struct.pack(f"<{len(tiles)}I", *offsets))
         f.write(struct.pack(f"<{len(tiles)}I", *(len(t) for t in tiles)))
+        f.write(text)
         f.write(struct.pack("<H", len(entries)))
         for tag, kind, count, value in entries:
             packed = struct.pack("<H", value) + b"\x00\x00" if kind == _SHORT and count == 1 else struct.pack(

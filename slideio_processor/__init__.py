@@ -51,7 +51,7 @@ from .stages import (  # noqa: E402
     StageInfo,
     StageStatus,
 )
-from .workspace import Layer, LayerKind, Raster, StageRunResult, Workspace  # noqa: E402
+from .workspace import Layer, LayerKind, Raster, RasterBlock, StageRunResult, Workspace  # noqa: E402
 
 __version__ = _build_info.VERSION
 SLIDEIO_VERSION = _build_info.SLIDEIO_VERSION
@@ -72,7 +72,7 @@ __all__ = [
     "Operation", "Output", "Parameter", "TileContext", "registered_operations",
     "registered_rules", "catalog", "describe",
     "Configuration", "LogLevel", "configure_logging",
-    "Workspace", "Layer", "LayerKind", "Raster", "StageRunResult",
+    "Workspace", "Layer", "LayerKind", "Raster", "RasterBlock", "StageRunResult",
     "PipelineSpec", "RefineAction", "StageDefinition", "StageInfo", "StageStatus", "RunBlocker", "LayerRasterContent",
     "ImportKind", "ImportPolicy", "ObjectRule",
     "ObjectQuery", "SpatialPredicate", "AttachmentFilter", "ObjectRecord", "ObjectBatch", "MeasurementSummary",

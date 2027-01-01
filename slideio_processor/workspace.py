@@ -10,7 +10,7 @@ from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy
 
-from . import _aggregates
+from . import _aggregates, _geometry
 from . import objects as _objects
 from ._loader import load_native
 from ._runner import operation_causes, run_interruptibly
@@ -60,6 +60,18 @@ class Raster:
     dtype: numpy.dtype
     planes: int
     populated: bool
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class RasterBlock:
+    """A raster read on its own sample grid: samples is (rows, cols) for one plane, else
+    (planes, rows, cols), dtype the raster's; rect is (x, y, width, height) in level-0 pixels,
+    the area the samples cover; scale is the pixels per sample along x and y. Two blocks
+    compare by identity: compare their samples with numpy.array_equal."""
+
+    samples: numpy.ndarray
+    rect: Tuple[int, int, int, int]
+    scale: float
 
 
 @dataclasses.dataclass(frozen=True)
@@ -422,6 +434,35 @@ class Workspace:
             raise InvalidArgumentError(f"Workspace: planes must be from 1 to {_MAX_PLANES}, got {planes}")
         with self._exclusive("declare a raster") as handle:
             handle.declare_raster(name, resolved.name, int(planes))
+
+    def read_raster(self, name, *, rect=None) -> RasterBlock:
+        """Reads a raster a stage has written, on its own sample grid, into a NumPy array.
+
+        rect is (x, y, width, height) in level-0 pixels relative to the scene, as objects are,
+        wherever the scene lies in its slide; None reads the whole scene. It is rounded outward
+        to whole samples, and the returned block's rect is the area read. Samples outside the
+        raster are 0.
+
+        The samples are the nearest ones at the block's scale, in level-0 pixels per sample. For
+        a raster written at level 0, a density grid included, they are exactly the stored ones.
+        A raster a stage wrote at a coarser level may have a fractional scale, or one that differs
+        along y; its samples are then a nearest resampling, within a pixel of the stored ones.
+
+        InvalidArgumentError is raised for an unknown raster, one no stage has written, a bad
+        rect, and a read that needs more bytes than the configuration's memory_ceiling_bytes."""
+        handle = self._handle()
+        name = _name(name, "the raster name")
+        if rect is None:
+            # Under _state: close() releases the slide, and the scene must not be used after it.
+            with self._state:
+                x, y, (width, height) = 0, 0, self._handle().scene_size()
+        else:
+            try:
+                x, y, width, height = _geometry.rect(rect)
+            except InvalidArgumentError as error:
+                raise InvalidArgumentError(f"Workspace: {error}") from None
+        samples, x, y, width, height, scale = handle.read_raster(name, x, y, width, height)
+        return RasterBlock(samples[0] if samples.shape[0] == 1 else samples, (x, y, width, height), scale)
 
     @property
     def stages(self) -> Tuple[StageInfo, ...]:
