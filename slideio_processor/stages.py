@@ -716,8 +716,9 @@ class StageDefinition:
     An object stage runs a rule over objects the workspace holds: selects_objects, an
     ObjectQuery whose layer is set (limit and include_in_flight are refused), says which, and
     object_rule, an ObjectRule, what is done to them. It has no pipeline and no imports_file;
-    it annotates the selection's layer, and declare_stage() refuses what else it may not
-    declare."""
+    it annotates the selection's layer, and for a rule that writes a raster, such as
+    object.density, writes_raster names that raster. declare_stage() refuses what else it may
+    not declare."""
 
     name: str
     pipeline: Optional[PipelineSpec] = None

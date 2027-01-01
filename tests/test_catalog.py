@@ -50,6 +50,11 @@ def test_describe_a_rule():
                                                       "positiveFrom", "prefix", "minimumCells"}
 
 
+def test_describe_says_which_raster_a_rule_writes():
+    assert describe("object.threshold_classes")["writesRaster"] is None
+    assert describe("object.density")["writesRaster"] == {"type": "Float64", "planes": 1}
+
+
 def test_describe_the_neighbours_rule():
     entry = describe("object.neighbours")
     assert entry["kind"] == "objectRule"

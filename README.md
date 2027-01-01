@@ -88,6 +88,8 @@ pipeline file for `slideio-processor run`; `--overlay` (with Pillow) draws the r
   the tissue edge.
   With `--neighbour-radius-um` it also counts, per cell, the cells (or with `--neighbour-class`
   the cells of one class) within that radius.
+  With `--density` it also counts the cells in each square of the given side and writes that grid
+  to `density.tif`.
   The default cut-offs need calibrating per marker, scanner and protocol.
   `python ihc_scoring.py slide.svs --workspace ws --out out --roi 2200,4500,1000,1000`
   The manual, [`ihc_scoring.md`](examples/ihc_scoring.md), covers the stages, the cut-offs, the
@@ -275,6 +277,8 @@ with Workspace.create("workspace", slide.get_scene(0), scene=0) as ws:
   in level-0 pixels relative to the scene (default: the whole scene), rounded outward to whole
   samples; samples outside the raster are 0. A raster written at level 0, such as a density grid,
   is returned exactly; one written at a coarser level may be resampled, nearest, within a pixel.
+  A whole-scene read of a coarser raster often ends in a row or column of zeros, because the
+  area is rounded outward to whole samples; the TIFF export counts samples the same way.
   A read that needs more than the configuration's `memory_ceiling_bytes` raises
   `InvalidArgumentError`, as does a raster no stage has written.
 - **Exports.** `export` writes the same files a `SlideRun` with the same `ExportSpec` writes,
@@ -433,10 +437,11 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
 
 ### Object stages
 
-An object stage reads and writes no pixels: it selects objects the workspace holds and runs a
-rule over them. `selects_objects` is an `ObjectQuery` whose `layer` must be set (`limit` and
-`include_in_flight` are refused), and `object_rule` is an `ObjectRule`. Such a stage has no
-pipeline and no `imports_file`.
+An object stage reads no pixels: it selects objects the workspace holds and runs a rule over
+them. It writes no pixels either, except that a rule which writes a raster, such as
+`object.density`, writes the raster the stage's `writes_raster` names. `selects_objects` is an
+`ObjectQuery` whose `layer` must be set (`limit` and `include_in_flight` are refused), and
+`object_rule` is an `ObjectRule`. Such a stage has no pipeline and no `imports_file`.
 
 ```python
 from slideio_processor import ObjectQuery, ObjectRule, StageDefinition

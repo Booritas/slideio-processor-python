@@ -435,9 +435,10 @@ slides scanned at another resolution, and pass `--pixel-size-um` to `slideio-pro
 this script printed `(override)`.
 
 Console output of the first run looks like this (the numbers are illustrative). The stages
-`classify`, `score`, `relate`, `neighbours` and `density` annotate objects and write none, so they report 0
-objects written and the number they annotated: the cells for `classify`, `relate` and
-`neighbours`, the tissue regions for `score`. `relate` also writes the parent edges.
+`classify`, `score`, `relate`, `neighbours` and `density` write no objects, so they report 0
+objects written. Beside it stands the number they annotated: the cells for `classify`, `relate`
+and `neighbours`, the tissue regions for `score`. `relate` also writes the parent edges.
+`density` records nothing on the cells: its number is the cells it counted into the grid.
 
 ```
 pixel size: 0.25 um (from the slide)

@@ -361,7 +361,8 @@ def catalog() -> list:
     kind ("operation"), description, arity, supportedTypes, requiresUniformTypes, halo,
     producesObjects, isDeterministic, origin, correctnessReference, complexityNote, outputPlaneCount,
     figuresFor and parameters (a JSON Schema of the parameter object). A rule has the keys
-    name, kind ("objectRule"), description, correctnessReference, writesRaster, figuresFor and parameters.
+    name, kind ("objectRule"), description, correctnessReference, writesRaster (null, or
+    {"type", "planes"} for a rule that writes a raster), figuresFor and parameters.
     Read from the library on every call."""
     return json.loads(_native._describe_all())
 

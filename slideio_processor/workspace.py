@@ -447,6 +447,8 @@ class Workspace:
         a raster written at level 0, a density grid included, they are exactly the stored ones.
         A raster a stage wrote at a coarser level may have a fractional scale, or one that differs
         along y; its samples are then a nearest resampling, within a pixel of the stored ones.
+        A whole-scene read of such a raster often ends in a row or column of zeros, because the
+        area is rounded outward to whole samples; the TIFF export counts samples the same way.
 
         The raster is read as it is when the call starts. A drop or a re-run of its stage that
         races the call can give zeros or the earlier grid: do not read a raster while its stage
