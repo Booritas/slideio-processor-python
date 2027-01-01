@@ -494,6 +494,10 @@ def test_merge_distance_is_capped_at_the_object_size(example, parse):
     args = parse("--refine", "--merge-distance-um", "1000", "--pixel-size-um", "0.25")
     q = example.refine_parameters(0.25, args, 1000.0)
     assert q["merge_distance"] == q["object_size"]
+    # The cap applies before rounding: a value whose pixel count overflows is the cap too.
+    huge = parse("--refine", "--merge-distance-um", "1e308", "--pixel-size-um", "0.25")
+    q = example.refine_parameters(0.25, huge, 1000.0)
+    assert q["merge_distance"] == q["object_size"]
 
 
 def test_refine_halo_with_merging(example, parse):
@@ -647,11 +651,12 @@ def test_refine_overlay_shows_splits_and_raw_outlines(example, clumped_slide, tm
 def fragmented_slide(tmp_path):
     """As clumped_slide (1200x1200, 72 dpi, the pink tissue square, discs of (70, 40, 120)):
     nine single discs of radius 18 px, which set the median area, and four pairs of discs of
-    radius 12 px with centres 28 px apart: a 4 px gap, Manhattan gap 3. The 4 x 24 column
-    between each pair's discs is a lighter purple, (150, 115, 185): the raw stage thresholds
-    it as background at --hematoxylin-threshold 0.3 and keeps the two discs apart. Along it
-    the blurred hematoxylin is about 0.60 of that in the fragments beside the path (the
-    largest --merge-bridge-fraction that still merges), so 0.5 merges and 1 does not."""
+    radius 12 px with centres 28 px apart: a 4 px gap, Manhattan gap 3. The strip left between
+    each pair's discs (painted 5 px wide and 24 px high, then partly covered by them) is a
+    lighter purple, (150, 115, 185): the raw stage thresholds it as background at
+    --hematoxylin-threshold 0.3 and keeps the two discs apart. Along it the blurred
+    hematoxylin is about 0.60 of that in the fragments beside the path (the largest
+    --merge-bridge-fraction that still merges), so 0.5 merges and 1 does not."""
     import numpy as np
     from PIL import Image
 
@@ -697,6 +702,38 @@ def test_merge_bridge_fraction_keeps_fragments_apart(example, fragmented_slide, 
 
 def test_merge_default_fraction_merges_stained_gaps(example, fragmented_slide, tmp_path, capsys):
     example.main(_merge_argv(fragmented_slide, tmp_path))
+    assert _MERGED_LINE in capsys.readouterr().out
+
+
+@pytest.fixture
+def touching_fragments_slide(tmp_path):
+    """As fragmented_slide, but each pair's radius-12 discs have centres 24 px apart, so they
+    touch and there is no gap column: the raw watershed still cuts each pair in two (at 24 and
+    25 px; at 26 px the discs no longer touch)."""
+    import numpy as np
+    from PIL import Image
+
+    size = 1200
+    image = np.full((size, size, 3), 255.0)
+    image[50:1150, 50:1150] = (240, 190, 215)
+    yy, xx = np.mgrid[0:size, 0:size]
+    inside = np.zeros((size, size), bool)
+    discs = [(150 + 120 * i, 200, 18) for i in range(9)]
+    for i in range(4):
+        x = 200 + 250 * i
+        discs += [(x, 600, 12), (x + 24, 600, 12)]
+    for cx, cy, radius in discs:
+        inside |= np.hypot(xx - cx, yy - cy) <= radius
+    image[inside] = (70, 40, 120)
+    path = tmp_path / "touching.png"
+    Image.fromarray(image.astype(np.uint8)).save(path, dpi=(72, 72))
+    return path
+
+
+def test_touching_fragments_merge_at_any_fraction(example, touching_fragments_slide, tmp_path, capsys):
+    # Touching objects have no path between them, so the bridge fraction does not apply.
+    example.main(_refine_argv(touching_fragments_slide, tmp_path, "--refine", "--merge-distance-um", "0.25",
+                              "--merge-bridge-fraction", "1"))
     assert _MERGED_LINE in capsys.readouterr().out
 
 

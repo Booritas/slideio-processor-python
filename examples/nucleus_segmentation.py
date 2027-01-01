@@ -572,7 +572,7 @@ def refine_parameters(pixel_um, args, median_area_px):
     merge_distance = None
     if args.merge_distance_um is not None:
         # The library refuses a merge distance above the largest object refined.
-        merge_distance = min(object_size, max(1, round(args.merge_distance_um / pixel_um)))
+        merge_distance = max(1, round(min(object_size, args.merge_distance_um / pixel_um)))
     return {
         "object_size": object_size,
         "distance": math.ceil(r),
