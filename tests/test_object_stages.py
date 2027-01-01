@@ -286,9 +286,9 @@ def _by_parent(ws):
     return sorted(g["count"] for g in attached), [g["count"] for g in groups if g["key"] is None]
 
 
-def _figure(ws, measurement, *statistics):
+def _figure(ws, measurement, *statistics, asserted_by="relate"):
     return ws.summarise(layer="nuclei", measurement=measurement, statistics=statistics,
-                        asserted_by="relate")["groups"][0]
+                        asserted_by=asserted_by)["groups"][0]
 
 
 def test_relate_attaches_and_measures(blob_slide, tmp_path):
@@ -348,6 +348,96 @@ def test_relate_is_stale_with_the_regions(blob_slide, tmp_path):
         assert ws.stage("nuclei").stale is True
         ws.run_stage("nuclei")
         ws.run_stage("relate")
+        assert _by_parent(ws) == ([1, 1, 4], [3])
+
+
+def _overlap(layer="regions", **more):
+    return StageDefinition("overlap", selects_objects=ObjectQuery(layer="nuclei"), reads_layers=(layer,),
+                           object_rule=ObjectRule.overlap(layer, **more))
+
+
+def _overlap_figure(ws, name, *statistics):
+    figure = _figure(ws, f"overlap.{name}", *statistics, asserted_by="overlap")
+    assert figure["measured"] == 9  # every selected object gets every figure
+    return figure
+
+
+def _disc_area(ws):
+    """The pixels of one disc of radius 40: the nine rasterise alike, and at 1 um/px the
+    recorded area is their count."""
+    area = ws.summarise(layer="nuclei", measurement="area", statistics=("min", "max"))["groups"][0]
+    assert area["min"] == area["max"] == pytest.approx(numpy.pi * 40 ** 2, rel=0.03)
+    return area["max"]
+
+
+def test_overlap_measures_the_discs(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_overlap())
+        result = ws.run_stage("overlap")
+        assert (result.objects_written, result.objects_annotated, result.objects_skipped) == (0, 9, 0)
+        # Six discs lie wholly inside one square each; the three at x = 500 touch none.
+        for name in ("count", "fraction", "covered"):
+            figure = _overlap_figure(ws, name, "sum", "min", "max")
+            assert (figure["sum"], figure["min"], figure["max"]) == (6, 0, 1)
+        # A disc inside a square shares all its pixels with it, and the union is the square: two
+        # discs lie in the squares of 200 x 200 pixels and four in the one of 400 x 400.
+        disc = _disc_area(ws)
+        iou = _overlap_figure(ws, "iou", "sum", "min", "max")
+        assert iou["max"] == pytest.approx(disc / 200 ** 2)
+        assert iou["min"] == 0
+        assert iou["sum"] == pytest.approx(2 * disc / 200 ** 2 + 4 * disc / 400 ** 2)
+        assert _by_parent(ws) == ([], [9])
+
+
+def test_overlap_assigns_the_best_match_as_parent(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_overlap(assign_parent=True))
+        ws.run_stage("overlap")
+        assert _by_parent(ws) == ([1, 1, 4], [3])
+
+
+def test_overlap_minimum_iou_gates_the_best_figures(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        # Every disc's intersection over union with its square is below 0.5.
+        ws.declare_stage(_overlap(minimum_iou=0.5, assign_parent=True))
+        ws.run_stage("overlap")
+        assert _overlap_figure(ws, "count", "sum")["sum"] == 6
+        assert _overlap_figure(ws, "iou", "sum")["sum"] == 0
+        assert _overlap_figure(ws, "fraction", "sum")["sum"] == 0
+        assert _overlap_figure(ws, "covered", "sum")["sum"] == 6
+        assert _by_parent(ws) == ([], [9])
+
+
+def test_overlap_refuses_the_selections_own_layer(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_overlap("nuclei"))
+        with pytest.raises((StageError, InvalidArgumentError), match="is the selection's own layer"):
+            ws.run_stage("overlap")
+
+
+def test_overlap_refuses_a_sibling_parent(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        # "other" holds the same squares as "regions" and has no child layer.
+        ws.declare_layer("other")
+        ws.declare_stage(StageDefinition("other", None, writes_layers=("other",),
+                                         imports_file=(ImportKind.GEOJSON, tmp_path / "regions.geojson")))
+        ws.run_stage("other")
+        ws.declare_stage(_overlap("other", assign_parent=True))
+        with pytest.raises((StageError, InvalidArgumentError),
+                           match="is no ancestor of the layer the stage selects"):
+            ws.run_stage("overlap")
+
+
+def test_overlap_is_stale_with_the_other_layer(blob_slide, tmp_path):
+    with _regions_above_nuclei(blob_slide, tmp_path) as ws:
+        ws.declare_stage(_overlap(assign_parent=True))
+        ws.run_stage("overlap")
+        assert ws.stage("overlap").stale is False
+        ws.run_stage("regions")
+        assert ws.stage("overlap").stale is True
+        ws.run_stage("nuclei")
+        ws.run_stage("overlap")
+        assert ws.stage("overlap").stale is False
         assert _by_parent(ws) == ([1, 1, 4], [3])
 
 

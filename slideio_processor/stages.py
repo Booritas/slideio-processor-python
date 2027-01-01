@@ -663,6 +663,8 @@ class ObjectRule:
         object with an outline <prefix>.count, the objects that share a pixel with it, .iou,
         the intersection over union with the best match, .fraction, the share of the object
         that the best match holds, and .covered, the share that all of them hold together.
+        The best match is the object of layer with the greatest intersection over union
+        (ties to the smaller id); .iou, .fraction and the parent refer to it.
         Below minimum_iou the best match does not count: .iou and .fraction are 0 and it
         becomes no parent. With assign_parent, the best match becomes the parent of an object
         that has none. The layer must be in the stage's reads_layers, not be the selected one
