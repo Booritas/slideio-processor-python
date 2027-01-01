@@ -13,7 +13,7 @@ figures with the existing aggregate queries.
 One sensible way: a factory beside `ObjectRule.relate` in `slideio_processor/stages.py`,
 with the same argument checks and the same documentation footprint. A `Workspace`-level
 helper computing a summary was considered and rejected: the library records the figures as
-measurements, and `Workspace.aggregate` summarises them already.
+measurements, and `Workspace.summarise` summarises them already.
 
 ## The change
 

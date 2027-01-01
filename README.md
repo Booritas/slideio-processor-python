@@ -485,13 +485,14 @@ print(result.objects_annotated, result.objects_skipped)
   `layer`, such as annotations or another method's segmentation, by the level-0 pixels whose
   centre lies inside their outlines. Per selected object with an outline it records
   `<prefix>.count`, the objects that share a pixel with it; `.iou`, the intersection over union
-  with the best match (the greatest one, ties to the smaller id); `.fraction`, the share of the
-  object that the best match holds; and `.covered`, the share that all of them hold together.
-  Below `minimum_iou`, `.iou` and `.fraction` are 0 and the best match becomes no parent.
-  `label` alone keeps the objects of `layer` whose own label it is; with `labelled_by`, those
-  that a `threshold_classes` stage, which `depends_on` must list, put in that class. The layer
-  must be in `reads_layers` and not be the selected one. With `assign_parent` the best match
-  becomes the parent of an object that has none, and the layer must be an ancestor of the
+  with the best match, the object with the greatest one (ties to the smaller id); `.fraction`,
+  the share of the object that the best match holds; and `.covered`, the share that all of them
+  hold together. Below `minimum_iou`, `.iou` and `.fraction` are 0 and the best match becomes no
+  parent; `.count` and `.covered` do not depend on it. `label` alone keeps the objects of
+  `layer` whose own label it is; with `labelled_by`, which needs `label`, those that a
+  `threshold_classes` stage, which `depends_on` must list, put in that class. The layer must be
+  in `reads_layers` and not be the selected one. With `assign_parent` (off by default) the best
+  match becomes the parent of an object that has none, and the layer must be an ancestor of the
   selected one. `Workspace.summarise` summarises the figures.
   `ObjectRule.density` (`object.density`) bins the selected objects by anchor point into square
   cells, sized by `cell_size_um` or `cell_size_px` (one of the two; micrometres need the pixel

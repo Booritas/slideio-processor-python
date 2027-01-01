@@ -1,4 +1,5 @@
 import json
+import math
 import threading
 
 import numpy
@@ -114,16 +115,22 @@ def test_overlap_rule_to_dict():
         "layer": "annotations", "classMeasurement": "class", "prefix": "ov", "minimumIoU": 0.5,
         "assignParent": True, "label": "Tumour", "labelledBy": "classify"}
     assert type(ObjectRule.overlap("annotations", minimum_iou=1).parameters["minimumIoU"]) is float
+    graded = ObjectRule.overlap("annotations", class_measurement="grade")
+    assert graded.parameters["classMeasurement"] == "grade"
+    zero = ObjectRule.overlap("a", minimum_iou=-0.0).parameters["minimumIoU"]
+    assert zero == 0.0 and math.copysign(1, zero) == 1
 
 
 @pytest.mark.parametrize("build, error, named", [
-    (lambda: ObjectRule.overlap(""), InvalidArgumentError, "layer"),
-    (lambda: ObjectRule.overlap(5), TypeError, "5"),
-    (lambda: ObjectRule.overlap("a", assign_parent=1), TypeError, "1"),
-    (lambda: ObjectRule.overlap("a", minimum_iou=True), TypeError, "True"),
-    (lambda: ObjectRule.overlap("a", minimum_iou=1.5), InvalidArgumentError, "must be between 0 and 1, got 1.5"),
-    (lambda: ObjectRule.overlap("a", minimum_iou=-0.1), InvalidArgumentError, "must be between 0 and 1, got -0.1"),
-    (lambda: ObjectRule.overlap("a", minimum_iou=float("nan")), InvalidArgumentError, "non-finite"),
+    (lambda: ObjectRule.overlap(""), InvalidArgumentError, "parameter 'layer'"),
+    (lambda: ObjectRule.overlap(5), TypeError, "parameter 'layer' must be a str, got 5"),
+    (lambda: ObjectRule.overlap("a", assign_parent=1), TypeError, "parameter 'assignParent' must be a bool, got 1"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=True), TypeError, "parameter 'minimumIoU' must be a number, got True"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=1.5), InvalidArgumentError,
+     "parameter 'minimumIoU' must be between 0 and 1, got 1.5"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=-0.1), InvalidArgumentError,
+     "parameter 'minimumIoU' must be between 0 and 1, got -0.1"),
+    (lambda: ObjectRule.overlap("a", minimum_iou=float("nan")), InvalidArgumentError, "parameter 'minimumIoU'"),
 ])
 def test_overlap_rule_arguments_are_checked(build, error, named):
     with pytest.raises(error, match="^ObjectRule: ") as info:

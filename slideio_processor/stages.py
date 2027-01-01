@@ -666,12 +666,13 @@ class ObjectRule:
         The best match is the object of layer with the greatest intersection over union
         (ties to the smaller id); .iou, .fraction and the parent refer to it.
         Below minimum_iou the best match does not count: .iou and .fraction are 0 and it
-        becomes no parent. With assign_parent, the best match becomes the parent of an object
-        that has none. The layer must be in the stage's reads_layers, not be the selected one
-        and, with assign_parent, be an ancestor of it.
-        label alone counts the objects of layer whose own label it is; with labelled_by, a
-        threshold_classes stage in the stage's depends_on, those that stage put in that
-        class."""
+        becomes no parent; .count and .covered do not depend on minimum_iou. With
+        assign_parent, the best match becomes the parent of an object that has none. The layer
+        must be in the stage's reads_layers, not be the selected one and, with assign_parent, be
+        an ancestor of it.
+        label alone counts the objects of layer whose own label it is; with labelled_by, which
+        needs label and names a threshold_classes stage in the stage's depends_on, those that
+        stage put in that class."""
         parameters = {
             "layer": _rule_text(layer, "parameter 'layer'"),
             "classMeasurement": _rule_text(class_measurement, "parameter 'classMeasurement'"),
@@ -680,7 +681,7 @@ class ObjectRule:
             raise InvalidArgumentError("ObjectRule: parameter 'layer' must not be empty")
         if isinstance(minimum_iou, bool) or not isinstance(minimum_iou, numbers.Real):
             raise TypeError(f"ObjectRule: parameter 'minimumIoU' must be a number, got {_describe(minimum_iou)}")
-        share = float(_rule_parameter("minimumIoU", minimum_iou))
+        share = float(_rule_parameter("minimumIoU", minimum_iou)) + 0.0  # -0.0 becomes 0.0
         if not 0 <= share <= 1:
             raise InvalidArgumentError(
                 f"ObjectRule: parameter 'minimumIoU' must be between 0 and 1, got {minimum_iou!r}")
