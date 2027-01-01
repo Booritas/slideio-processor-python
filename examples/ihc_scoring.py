@@ -1,7 +1,7 @@
 """IHC scoring of an H-DAB whole-slide image with slideio-processor.
 
-Runs five stages in one workspace, a sixth with --tissue-distance or --neighbour-radius-um
-and a seventh with both, all from the library's built-in operations:
+Runs five stages in one workspace, and one more for each of --tissue-distance,
+--neighbour-radius-um and --density, all from the library's built-in operations:
 
   tissue    segment.tissue_detect at a coarse level, as in nucleus_segmentation.py
   nuclei    at full resolution, restricted to the tissue: the H&E chain of
@@ -23,6 +23,8 @@ and a seventh with both, all from the library's built-in operations:
   neighbours  only with --neighbour-radius-um. object.neighbours: how many cells lie within
             that radius of each cell, edge to edge, how many touch it and how far the nearest
             is; --neighbour-class counts only the cells of one class
+  density   only with --density. object.density: the number of cells in each square of that
+            side, by each cell's anchor pixel, as a raster
 
 and writes:
 
@@ -30,6 +32,7 @@ and writes:
   <out>/cells.csv          one row per cell with its measurements
   <out>/tissue.csv         one row per tissue region with its scores (<prefix>.*)
   <out>/ihc_pipeline.json  the stages and the exports as a pipeline file
+  <out>/density.tif        only with --density: the grid of cell counts, one sample per square
 
 The default cut-offs are a starting point, not a validated threshold: calibrate them per
 marker, scanner and staining protocol. See ihc_scoring.md.
@@ -78,6 +81,7 @@ CLASSIFY = "classify"
 SCORE = "score"
 RELATE = "relate"
 NEIGHBOURS = "neighbours"
+DENSITY = "density"        # the stage and the raster it writes
 CLASSES = ["negative", "weak", "moderate", "strong"]
 DEFAULT_CUTOFFS = (0.15, 0.4, 0.7)
 COMPARTMENTS = ("nucleus", "cytoplasm", "cell", "membrane")
@@ -169,6 +173,15 @@ def neighbours_stage(radius_px, label):
                                  labelled_by=CLASSIFY if label else "")
     return StageDefinition(NEIGHBOURS, selects_objects=ObjectQuery(layer=CELLS),
                            depends_on=(CLASSIFY,) if label else (), object_rule=rule)
+
+
+def density_stage(cell_size_um):
+    """The number of cells in each square of cell_size_um, by each cell's anchor pixel, written
+    to the density raster (float64, one plane). It depends on no classifier, so new cut-offs
+    leave it up to date."""
+    return StageDefinition(DENSITY, selects_objects=ObjectQuery(layer=CELLS),
+                           object_rule=ObjectRule.density(cell_size_um=cell_size_um),
+                           writes_raster=DENSITY)
 
 
 def _cutoffs(text):
@@ -325,6 +338,10 @@ def build_parser():
     parser.add_argument("--neighbour-class", choices=CLASSES,
                         help="count only the cells of this class, as the classify stage grades "
                              "them; refused without --neighbour-radius-um")
+    parser.add_argument("--density", type=_positive, metavar="UM",
+                        help="side in micrometres of the squares of a density grid: the number "
+                             "of cells in each square over the whole scene, written to "
+                             "density.tif, one sample per square (default: no density stage)")
     parser.add_argument("--prefix", default="ki67",
                         help="prefix of the score columns of tissue.csv (default %(default)s)")
     parser.add_argument("--threshold-method", choices=nucleus.THRESHOLD_METHODS,
@@ -390,6 +407,8 @@ def main(argv=None):
     if args.neighbour_radius_um is not None:
         definitions.append(neighbours_stage(args.neighbour_radius_um / pixel_um,
                                             args.neighbour_class))
+    if args.density is not None:
+        definitions.append(density_stage(args.density))
     halo = nucleus.chain_halo_px(pixel_um, nuclei_args, "brightfield", threshold)
     tile = nucleus.tile_size_px(halo)
     print(f"tile: {tile} px (nuclei chain halo {halo} px)", flush=True)
@@ -403,6 +422,8 @@ def main(argv=None):
         ws.declare_layer(TISSUE)
         ws.declare_layer(CELLS, parent=TISSUE)
         ws.declare_layer(NUCLEI, parent=CELLS)
+        if args.density is not None:
+            ws.declare_raster(DENSITY, "float64")
         # Unchanged parameters keep an earlier run; changed ones replace the stage and mark
         # it, and the stages after it, stale.
         for definition in definitions:
@@ -460,13 +481,18 @@ def main(argv=None):
         os.makedirs(args.out, exist_ok=True)
         exports = [ExportSpec.geojson("cells.geojson", CELLS), ExportSpec.csv("cells.csv", CELLS),
                    ExportSpec.csv("tissue.csv", TISSUE)]
+        if args.density is not None:
+            exports.append(ExportSpec.raster_tiff("density.tif", DENSITY))
         ws.export(exports, args.out, slide_id=args.slide_id)
         pipeline = PipelineFile.from_workspace(ws)
         for spec in exports:
             pipeline = pipeline.add_export(spec)
         with open(os.path.join(args.out, "ihc_pipeline.json"), "w", encoding="utf-8") as f:
             f.write(pipeline.to_json())
-        print(f"wrote {args.out}/cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json")
+        written = "cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json"
+        if args.density is not None:
+            written += ", density.tif"
+        print(f"wrote {args.out}/{written}")
     return scores
 
 

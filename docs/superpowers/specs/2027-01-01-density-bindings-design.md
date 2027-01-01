@@ -158,3 +158,16 @@ package keeps it.
 The ceiling comes from the library's `Workspace::configuration().memoryCeilingBytes()`; whether `RasterBlock` lives in `workspace.py` or `objects.py`; the
 scene rectangle's source on the native side (`scene()->getRect()` as the summary reads it);
 the tests' cell sizes.
+
+## As built
+
+- **Counting by grid index.** `read_raster` counts samples by grid index and snaps a quotient
+  within a relative 1e-9 of an integer to it, as §6.4 now says, because the stored scale is a
+  quotient of integers. No test fixture has a pyramid, so at fractional scales only the
+  arithmetic is tested, through the private `_grid_span` helper.
+- **`RasterBlock`.** It is declared with `eq=False` as well as frozen. A generated `==` would
+  compare the sample arrays and raise.
+- **Huge rectangles.** A rounded rectangle with a corner beyond 2^53 is refused as "out of
+  range". The conversion to a 64-bit integer would otherwise be undefined.
+- **The scene's size.** The native module calls `slideio::Scene::getRect()` directly for the
+  width and height. It already linked SlideIO through the engine.

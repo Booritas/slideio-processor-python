@@ -63,6 +63,7 @@ tissue            the tissue regions; the scores are stored on them
 | `score` | `object.score`: cells, positive cells, positivity, H-score and Allred score of each tissue region |
 | `relate` | Only with `--tissue-distance`. `object.relate`: each cell gets its tissue region as its parent, and its distance to the tissue edge ([section 3.7](#37-tissue-distance---tissue-distance)) |
 | `neighbours` | Only with `--neighbour-radius-um`. `object.neighbours`: the cells within the radius of each cell, edge to edge, or with `--neighbour-class` only those of that class ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
+| `density` | Only with `--density`. `object.density`: the number of cells in each square of the given side, as a raster ([section 3.8](#38-density---density)) |
 
 The `nuclei` chain differs from the H&E chain in two places:
 
@@ -391,6 +392,29 @@ the whole slide. The distance is to the tissue edge, not to the edge of `--roi`.
 The rule is defined in the library's `docs/algorithms/relate.md`
 ([relating objects to regions](../extern/slideio-processor/docs/algorithms/relate.md)).
 
+### 3.8 Density (`--density`)
+
+```
+python examples/ihc_scoring.py slide.svs --workspace ws --out out --density 100
+```
+
+With `--density 100` a `density` stage runs `object.density` over the cells. It cuts the scene
+into squares of 100 µm and counts the cells in each. The counts go to the raster `density` of the
+workspace and to `density.tif`.
+
+- **One sample per square.** The TIFF is the grid itself, not an image of the slide's size. Its
+  first sample is the square at the scene's origin.
+- **All cells.** Every class is counted, so new cut-offs leave the grid up to date.
+- **Which square.** A cell counts in the square that holds its anchor pixel, the leftmost pixel
+  of its top row. A cell on a border is counted once.
+- **The side.** It is rounded to whole level-0 pixels. The squares of the last row and column can
+  reach past the scene, and their counts are not scaled up.
+- **Regions.** The grid covers the whole scene. With `--roi` the squares outside the region hold 0.
+- **Counts, not a density per area.** Divide by the area of a square for cells per mm². A square
+  that is only partly tissue holds fewer cells.
+
+From Python, `ws.read_raster("density")` returns the same grid as a NumPy array.
+
 ## 4. Output
 
 Everything goes to `--out`, which is created if it is missing.
@@ -400,7 +424,8 @@ Everything goes to `--out`, which is created if it is missing.
 | `cells.geojson` | One polygon per cell in level-0 pixel coordinates. QuPath and slideio-view can import it. |
 | `cells.csv` | One row per cell with its measurements, among them `nucleus.plane.1.mean` (DAB) and the class in `classify/class`; with `--tissue-distance` also the `relate/tissue.*` columns ([section 3.7](#37-tissue-distance---tissue-distance)); with `--neighbour-radius-um` also the `neighbours/neighbours.*` columns ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 | `tissue.csv` | One row per tissue region, with its scores in `score/ki67.cells`, `.unclassified`, `.positive`, `.positivity`, `.h_score` and `.allred` (with `--prefix` in place of `ki67`) |
-| `ihc_pipeline.json` | The five stages, or up to seven when the workspace holds a `relate` or a `neighbours` stage, and the exports as a pipeline file for `slideio-processor run` |
+| `density.tif` | Only with `--density`: one sample per square, the number of cells in it, as 64-bit floating point ([section 3.8](#38-density---density)) |
+| `ihc_pipeline.json` | The five stages, or up to eight when the workspace holds a `relate`, a `neighbours` or a `density` stage, and the exports as a pipeline file for `slideio-processor run` |
 
 The columns of `tissue.csv` without `score/` (`ki67.cells` and so on) are empty. Positivity is a
 fraction from 0 to 1 in the file.
@@ -410,7 +435,7 @@ slides scanned at another resolution, and pass `--pixel-size-um` to `slideio-pro
 this script printed `(override)`.
 
 Console output of the first run looks like this (the numbers are illustrative). The stages
-`classify`, `score`, `relate` and `neighbours` annotate objects and write none, so they report 0
+`classify`, `score`, `relate`, `neighbours` and `density` annotate objects and write none, so they report 0
 objects written and the number they annotated: the cells for `classify`, `relate` and
 `neighbours`, the tissue regions for `score`. `relate` also writes the parent edges.
 
@@ -449,6 +474,13 @@ With `--neighbour-radius-um 10` the output also holds these lines, the first aft
 ```
 stage neighbours: 0 objects written, 380 objects annotated
 neighbours: mean 2.41 within 10 um
+```
+
+With `--density` the output also holds this line after the `stage score` line, and the last line
+names `density.tif` too (the numbers are illustrative):
+
+```
+stage density: 0 objects written, 380 objects annotated
 ```
 
 The figures after the class counts are the **slide total** over all cells. `positivity`,
@@ -502,9 +534,15 @@ the stages that depend on it.
 | `--roi`, `--pixel-size-um` | the stages whose parameters or input change |
 | `--tissue-distance` | `relate` |
 | `--neighbour-radius-um`, `--neighbour-class` | `neighbours` |
+| `--density` | `density` |
 
 With `--tissue-distance`, `relate` also runs again whenever `cells` does. With
-`--neighbour-radius-um`, `neighbours` also runs again whenever `cells` does.
+`--neighbour-radius-um`, `neighbours` also runs again whenever `cells` does. With `--density`,
+`density` does too.
+
+When you remove `--density`, the workspace keeps the `density` stage and its raster, and the
+pipeline file keeps the stage. No `density.tif` is written. A file of that name from an earlier
+run stays in `--out` as it was, so after a new run of `cells` it is outdated.
 
 When you remove `--neighbour-radius-um`, the workspace keeps the `neighbours` stage and `cells.csv`
 keeps its filled columns. The stage does not run without the option. It becomes stale when `cells`
@@ -571,6 +609,7 @@ Use a separate workspace for each slide and scene.
 | `--tissue-distance` | off | Adds the `relate` stage: each cell's tissue region as its parent and its distance to the tissue edge ([section 3.7](#37-tissue-distance---tissue-distance)) |
 | `--neighbour-radius-um` | none | Radius in µm, edge to edge, within which a cell is a neighbour; positive; adds the `neighbours` stage ([section 3.6](#36-neighbours---neighbour-radius-um---neighbour-class)) |
 | `--neighbour-class` | all cells | One of `negative`, `weak`, `moderate`, `strong`: count only the cells of that class; refused without `--neighbour-radius-um` |
+| `--density UM` | none | Side in µm of the squares of a density grid of cells; positive; adds the `density` stage and `density.tif` ([section 3.8](#38-density---density)) |
 | `--prefix` | `ki67` | Prefix of the score columns |
 | `--threshold-method` | `multi-otsu` | How the nucleus threshold is set; the methods are those of [nucleus_segmentation.py](nucleus_segmentation.md#5-choosing-the-threshold) |
 | `--hematoxylin-threshold` | — | Fixed nucleus cut-off; here in the optical density of hematoxylin **plus DAB** |

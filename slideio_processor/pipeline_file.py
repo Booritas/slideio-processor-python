@@ -139,6 +139,15 @@ class PipelineFile:
     def from_workspace(cls, workspace) -> "PipelineFile":
         """Takes the layers, rasters and stages of an open Workspace (it is only read), to
         run them on other slides with SlideRun. Exports are not taken; add them.
+
+        A raster has one writer. A workspace in which two stages write the same raster is
+        refused with InvalidArgumentError, "PipelineFile: raster '<r>' is written by stages
+        '<a>' and '<b>'; a raster has one writer", and so is one whose abandoned stage still
+        declares the raster that another stage completed. The way out is to redeclare one of
+        the two stages under its own name with another raster, or with none when its rule or
+        pipeline writes no raster, in a writable workspace: neither the stages of a workspace
+        nor a PipelineFile can have one removed.
+
         An import stage is taken with the path the workspace records; SlideRun.import_path
         replaces it for every later run of that SlideRun object and cannot be removed (a
         stage name the file does not hold makes every later run() raise StageError).

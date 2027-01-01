@@ -883,3 +883,42 @@ def test_stale_relate_warns_without_the_flag(example, gap_slide, tmp_path, capsy
     cells, err = run("--cell-radius-um", "10")
     assert _STALE_RELATE in err
     assert all(value is None for cell in cells.values() for value in cell.values())
+
+
+def _density_grid(tmp_path):
+    scene = slideio.open_slide(str(tmp_path / "out" / "density.tif"), "OMETIFF").get_scene(0)
+    assert scene.num_channels == 1
+    return scene.read_block()
+
+
+def test_density_writes_the_grid(example, ihc_slide, tmp_path, capsys):
+    example.main(_argv(ihc_slide, tmp_path, "--density", "2000"))
+    out = capsys.readouterr().out.splitlines()
+    assert "stage density: 0 objects written, 25 objects annotated" in out
+    assert f"wrote {tmp_path / 'out'}/cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json, density.tif" in out
+    # 2000 um at 1 um per pixel is one cell over the whole 600 x 600 scene
+    grid = _density_grid(tmp_path)
+    assert grid.shape == (1, 1) and grid.sum() == 25
+    assert _pipeline_stages(tmp_path)[-1] == "density"
+    with open(tmp_path / "out" / "ihc_pipeline.json", encoding="utf-8") as f:
+        assert "density.tif" in [export["file"] for export in json.load(f)["exports"]]
+    # new cut-offs leave the grid up to date; a new size runs only the density stage again
+    example.main(_argv(ihc_slide, tmp_path, "--density", "2000", "--cutoffs", "5,6,7"))
+    assert "stage density: up to date" in capsys.readouterr().out.splitlines()
+    example.main(_argv(ihc_slide, tmp_path, "--density", "200", "--cutoffs", "5,6,7"))
+    out = capsys.readouterr().out.splitlines()
+    for stage in ("tissue", "nuclei", "cells", "classify", "score"):
+        assert f"stage {stage}: up to date" in out
+    grid = _density_grid(tmp_path)
+    assert grid.shape == (3, 3) and grid.sum() == 25
+
+
+def test_without_density_no_grid(example, ihc_slide, tmp_path, capsys):
+    example.main(_argv(ihc_slide, tmp_path))
+    assert (f"wrote {tmp_path / 'out'}/cells.geojson, cells.csv, tissue.csv, ihc_pipeline.json"
+            in capsys.readouterr().out.splitlines())
+    assert not (tmp_path / "out" / "density.tif").exists()
+    assert "density" not in _pipeline_stages(tmp_path)
+    with Workspace.open(tmp_path / "ws") as ws:
+        assert "density" not in [info.name for info in ws.stages]
+        assert "density" not in [info.name for info in ws.rasters]
