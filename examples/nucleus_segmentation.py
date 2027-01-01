@@ -32,11 +32,17 @@ from the library's built-in operations:
            (1.8) times the median raw area is a clump; its blurred hematoxylin, weighted
            by the distance to its edge (pixel.distance_weight), is flooded again from one
            marker per peak (segment.watershed), and the split is kept where the clump is
-           narrow at the cut (--neck-ratio, 0.85). Every other raw nucleus passes through
-           unchanged. The script prints
-             refinement: <raw> raw -> <refined> nuclei: <r> removed, <a> added by splits,
-             <k> kept whole, <o> oversize
-           where added = refined - (raw - removed).
+           narrow at the cut (--neck-ratio, 0.85). With --merge-distance-um (brightfield,
+           with --refine) a raw nucleus at most --fragment-area-factor (0.5) times the median
+           area is a fragment; two fragments at most that far apart, edge to edge, whose
+           blurred hematoxylin along the path between them is at least
+           --merge-bridge-fraction (0.5) of the hematoxylin beside it are merged into one
+           nucleus (equal halves of a nucleus need --fragment-area-factor 0.6 or more).
+           Every other raw nucleus passes through unchanged. The script prints
+             refinement: <raw> raw -> <refined> nuclei: <r> removed, <m> merged away,
+             <a> added by splits, <k> kept whole, <o> oversize
+           where added = refined - (raw - removed - merged); without --merge-distance-um
+           the line has no merged figure and merged is 0.
   --seeds blob takes the seeds from the stain's intensity instead of the mask's shape, in
   three stages that share the smoothed stain above: nuclei_mask (the threshold and the
   clean-up, as objects), nuclei_seeds (pixel.blob_response, then segment.local_maxima above

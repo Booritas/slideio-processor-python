@@ -641,6 +641,102 @@ def test_refine_overlay_shows_splits_and_raw_outlines(example, clumped_slide, tm
     assert not red[440:461, 80:140].any()   # raw and refined outlines agree around the clump
 
 
+# --- --merge-distance-um end to end (design 2027-01-01-merge-example) ---
+
+@pytest.fixture
+def fragmented_slide(tmp_path):
+    """As clumped_slide (1200x1200, 72 dpi, the pink tissue square, discs of (70, 40, 120)):
+    nine single discs of radius 18 px, which set the median area, and four pairs of discs of
+    radius 12 px with centres 28 px apart: a 4 px gap, Manhattan gap 3. The 4 x 24 column
+    between each pair's discs is a lighter purple, (150, 115, 185): the raw stage thresholds
+    it as background at --hematoxylin-threshold 0.3 and keeps the two discs apart. Along it
+    the blurred hematoxylin is about 0.60 of that in the fragments beside the path (the
+    largest --merge-bridge-fraction that still merges), so 0.5 merges and 1 does not."""
+    import numpy as np
+    from PIL import Image
+
+    size = 1200
+    image = np.full((size, size, 3), 255.0)
+    image[50:1150, 50:1150] = (240, 190, 215)
+    yy, xx = np.mgrid[0:size, 0:size]
+    inside = np.zeros((size, size), bool)
+    discs = [(150 + 120 * i, 200, 18) for i in range(9)]
+    for i in range(4):
+        x = 200 + 250 * i
+        discs += [(x, 600, 12), (x + 28, 600, 12)]
+        # Painted before the discs: only what lies between them stays this colour.
+        image[588:612, x + 12:x + 17] = (150, 115, 185)
+    for cx, cy, radius in discs:
+        inside |= np.hypot(xx - cx, yy - cy) <= radius
+    image[inside] = (70, 40, 120)
+    path = tmp_path / "fragmented.png"
+    Image.fromarray(image.astype(np.uint8)).save(path, dpi=(72, 72))
+    return path
+
+
+def _merge_argv(slide, tmp_path, *extra):
+    return _refine_argv(slide, tmp_path, "--refine", "--merge-distance-um", "1", *extra)
+
+
+_MERGED_LINE = ("refinement: 17 raw -> 13 nuclei: 0 removed, 4 merged away, 0 added by splits, "
+                "0 kept whole, 0 oversize")
+
+
+def test_merge_joins_fragments(example, fragmented_slide, tmp_path, capsys):
+    example.main(_merge_argv(fragmented_slide, tmp_path, "--merge-bridge-fraction", "0"))
+    assert _MERGED_LINE in capsys.readouterr().out
+    assert len(_features(tmp_path / "out" / "nuclei.geojson")) == 13
+    assert len(_features(tmp_path / "out" / "nuclei_raw.geojson")) == 17
+
+
+def test_merge_bridge_fraction_keeps_fragments_apart(example, fragmented_slide, tmp_path, capsys):
+    example.main(_merge_argv(fragmented_slide, tmp_path, "--merge-bridge-fraction", "1"))
+    assert ("refinement: 17 raw -> 17 nuclei: 0 removed, 0 merged away, 0 added by splits, "
+            "0 kept whole, 0 oversize") in capsys.readouterr().out
+
+
+def test_merge_default_fraction_merges_stained_gaps(example, fragmented_slide, tmp_path, capsys):
+    example.main(_merge_argv(fragmented_slide, tmp_path))
+    assert _MERGED_LINE in capsys.readouterr().out
+
+
+def test_merge_pipeline_file(example, fragmented_slide, tmp_path, capsys):
+    import numpy as np
+    from slideio_processor import PipelineFile, SlideRun, Workspace
+
+    example.main(_merge_argv(fragmented_slide, tmp_path, "--merge-bridge-fraction", "0"))
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        text = f.read()
+    stages = json.loads(text)["stages"]
+    assert [s["stage"] for s in stages] == ["tissue", "nuclei_raw", "nuclei"]
+    bound = {e["binding"]: e["query"] for e in stages[2]["readsLayersAsRaster"] if "query" in e}
+    assert len(bound) == 2
+    with Workspace.open_read_only(tmp_path / "ws") as ws:
+        median = float(np.median([o.measurements["area"] for o in ws.objects(layer="nuclei_raw")]))
+    assert bound["fragments"]["atMost"] == [{"name": "area", "value": pytest.approx(0.5 * median)}]
+
+    results = SlideRun(PipelineFile.from_json(text), fragmented_slide, tmp_path / "ws2",
+                       tmp_path / "out2").run()
+    assert {s.name: s for s in results.stages}["nuclei"].merged_objects == 4
+
+
+def test_merge_rerun_is_up_to_date(example, fragmented_slide, tmp_path, capsys):
+    argv = _merge_argv(fragmented_slide, tmp_path)
+    example.main(argv)
+    capsys.readouterr()
+    example.main(argv)
+    assert "refinement: 17 raw -> 13 nuclei (up to date)" in capsys.readouterr().out
+
+
+def test_refine_without_merging_is_unchanged(example, fragmented_slide, tmp_path, capsys):
+    example.main(_refine_argv(fragmented_slide, tmp_path, "--refine"))
+    assert ("refinement: 17 raw -> 17 nuclei: 0 removed, 0 added by splits, 0 kept whole, "
+            "0 oversize") in capsys.readouterr().out
+    with open(tmp_path / "out" / "nuclei_pipeline.json", encoding="utf-8") as f:
+        stages = json.load(f)["stages"]
+    assert len([e for e in stages[2]["readsLayersAsRaster"] if "query" in e]) == 1
+
+
 @pytest.mark.parametrize("argv", [(), ("--nucleus-diameter-um", "9"), ("--max-nucleus-size-um", "30")])
 def test_refine_object_size_covers_the_largest_nucleus(parse, example, argv):
     # A raw object can be as wide as the raw chain's spacing; a clump that wide is refined,
