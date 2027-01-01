@@ -79,8 +79,9 @@ Parameters map to `cellSizeUm` (float), `cellSizePx` (int), `statistic` (one of 
 `density`, `sum`, `mean`, sent capitalised as the catalog's enum: `Count`, `Density`, `Sum`,
 `Mean`; any other text refused in Python naming the choices), `measurement`, `assertedBy`. Both
 cell sizes given, or neither, is left to the library (refused at create or at the run's gate
-as the library rules), so the factory refuses only a negative size or a non-number, through
-the existing `_rule_int` and `_rule_real` helpers.
+as the library rules). The factory itself refuses only a negative cell size or a non-number,
+with its own checks: `_rule_real` refuses 0 and `_rule_int` accepts negatives, and 0 is the
+library's "not given", so neither helper fits as it stands (my call, from the builder check).
 
 ### 6.3 An object stage with `writes_raster`
 
@@ -107,20 +108,29 @@ def read_raster(self, name, *, rect=None) -> RasterBlock:
 - `name` resolves as `rasters()` names do; an unknown raster raises `InvalidArgumentError`
   naming it; an unpopulated one raises `InvalidArgumentError` ("the raster 'r' has not been
   written").
-- `rect` is `(x, y, width, height)` in level-0 pixels (the `_geometry.rect` parser), default
-  the scene's rectangle. It is rounded outward to whole samples: with scale `s`,
-  `x0 = floor(x / s) * s`, `x1 = ceil((x + width) / s) * s`, the same for y; the returned
-  `rect` is that rounded area; `cols = (x1 - x0) / s`, `rows = (y1 - y0) / s`. Samples outside
-  the raster's extent read 0, as the library's source does.
+- `rect` is `(x, y, width, height)` in level-0 pixels **relative to the scene's origin**, as
+  objects and raster tiles are (the library's `RuleContext::sceneRect()` ruling, commit
+  5b02f0b); the default is `(0, 0, width, height)` of the scene, never `getRect()`'s x and y,
+  which place the scene within the slide. A test uses a scene with a non-zero origin.
+- The samples are **nearest-sampled at `scale` level-0 pixels per sample** through the
+  library's source, which samples the coarsest page no coarser than the view at the view's
+  pixel centres with its own x and y scales. For a density grid (integer cell side, written at
+  level 0) and for a raster written at level 0 that is exactly the stored samples; for a raster
+  a tile stage wrote at a coarser level, whose stored scale can be fractional (a tile's
+  rounded level-0 width over its pixel width) and can differ along y, it is a nearest
+  resampling within a pixel of them (my call, from the builder check: exact samples for every
+  raster would need the library to expose the y scale or the page size; refusing fractional
+  scales would make most coarse rasters unreadable). The docstring says so.
+- Rounding: with `s = scale`, `x0 = floor(floor(x / s) * s)`, `x1 = ceil(ceil((x + width) / s) * s)`,
+  the same for y (whole pixels, grid-aligned); `cols = ceil((x1 - x0) / s)`,
+  `rows = ceil((y1 - y0) / s)`; the returned `rect` is `(x0, y0, x1 - x0, y1 - y0)`. Samples
+  outside the raster's extent read 0, as the library's source does.
 - The native call refuses before allocating when `rows * cols * planes * itemsize` exceeds
-  the configuration's `memory_ceiling_bytes` (the workspace's configuration; the message
-  names the bytes needed and the ceiling), as `InvalidArgumentError`.
+  the configuration's `memory_ceiling_bytes` (`Workspace::configuration()`; the message names
+  the bytes needed and the ceiling), as `InvalidArgumentError`.
 - The native side builds one `BlockView` of `cols × rows` over the rounded rectangle at level
   0 with `planes` planes of the raster's type over a numpy array it owns, and calls
-  `sourceFor(id)->fillTile(view)` with the GIL released. Nearest sampling at the view's pixel
-  centres on the coarsest page no coarser than the view gives exactly the stored samples
-  when the view's scale equals `writtenScale` (the density grid: one value per cell; an
-  operation's raster: one per pixel at its written level).
+  `sourceFor(id)->fillTile(view)` with the GIL released.
 - `scale` is `RasterRegistry::writtenScale(id)`.
 
 ### 6.5 The IHC example
