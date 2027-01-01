@@ -80,7 +80,7 @@ Parameters map to `cellSizeUm` (float), `cellSizePx` (int), `statistic` (one of 
 `Mean`; any other text refused in Python naming the choices), `measurement`, `assertedBy`. Both
 cell sizes given, or neither, is left to the library (refused at create or at the run's gate
 as the library rules), so the factory refuses only a negative size or a non-number, through
-the existing `_rule_int`/`_rule_float` helpers (the builder adds a float helper if none exists).
+the existing `_rule_int` and `_rule_real` helpers.
 
 ### 6.3 An object stage with `writes_raster`
 
@@ -140,8 +140,6 @@ package keeps it.
 
 ## 7. Left to the builder
 
-The float helper's name; how the native call reaches the workspace's configuration ceiling
-(the library's `Workspace` keeps its `Configuration`; otherwise the Python side passes the
-ceiling it opened with); whether `RasterBlock` lives in `workspace.py` or `objects.py`; the
+The ceiling comes from the library's `Workspace::configuration().memoryCeilingBytes()`; whether `RasterBlock` lives in `workspace.py` or `objects.py`; the
 scene rectangle's source on the native side (`scene()->getRect()` as the summary reads it);
 the tests' cell sizes.
