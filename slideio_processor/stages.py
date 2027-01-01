@@ -140,6 +140,12 @@ class RefineAction:
     into a neighbour; with two or more pieces the object is kept whole unless it is at most
     maximum_neck_ratio as wide at the cut as its narrowest piece (1 accepts every split).
 
+    With merge_distance_px set (analysis-level pixels, Manhattan gap), objects the action owns
+    within that distance, with the first plane along the straight path between them at least
+    minimum_bridge_intensity_fraction of the neighbouring object pixels, become one object
+    before the chain runs, and an action with a distance and no operations keeps the merged
+    group whole instead of removing it. See the library's docs/algorithms/object-merging.md.
+
     Python operations cannot be part of a chain: the library runs it inside its own block
     evaluation, on worker threads. Pass a list of actions to PipelineSpec.add as actions=.
     Two actions are equal when they spell the same JSON: an int, a float and a bool
@@ -150,6 +156,8 @@ class RefineAction:
     operations: Tuple[Tuple[str, Mapping], ...] = ()
     minimum_piece_area_px: int = 0
     maximum_neck_ratio: float = 1.0
+    merge_distance_px: Optional[int] = None
+    minimum_bridge_intensity_fraction: float = 0.0
 
     def __post_init__(self):
         put = object.__setattr__
@@ -174,10 +182,28 @@ class RefineAction:
         if not (math.isfinite(ratio) and 0.0 <= float(ratio) <= 1.0):
             raise InvalidArgumentError(f"RefineAction: maximum_neck_ratio must be from 0 to 1, got {ratio!r}")
         put(self, "maximum_neck_ratio", float(ratio))
+        distance = self.merge_distance_px
+        if distance is not None:
+            if isinstance(distance, bool) or not isinstance(distance, numbers.Integral):
+                raise TypeError(f"RefineAction: merge_distance_px must be an int or None, got {distance!r}")
+            if not 0 <= int(distance) <= 4096:
+                raise InvalidArgumentError(f"RefineAction: merge_distance_px must be from 0 to 4096, got {distance!r}")
+            put(self, "merge_distance_px", int(distance))
+        fraction = self.minimum_bridge_intensity_fraction
+        if isinstance(fraction, bool) or not isinstance(fraction, numbers.Real):
+            raise TypeError(f"RefineAction: minimum_bridge_intensity_fraction must be a number, got {fraction!r}")
+        if not (math.isfinite(fraction) and 0.0 <= float(fraction) <= 1.0):
+            raise InvalidArgumentError(
+                f"RefineAction: minimum_bridge_intensity_fraction must be from 0 to 1, got {fraction!r}")
+        put(self, "minimum_bridge_intensity_fraction", float(fraction))
+        if self.minimum_bridge_intensity_fraction > 0.0 and not self.merge_distance_px:
+            raise InvalidArgumentError(
+                "RefineAction: minimum_bridge_intensity_fraction needs merge_distance_px of at least 1")
 
     def _key(self):
         operations = json.dumps([[name, dict(parameters)] for name, parameters in self.operations], sort_keys=True)
-        return self.select, operations, self.minimum_piece_area_px, self.maximum_neck_ratio
+        return (self.select, operations, self.minimum_piece_area_px, self.maximum_neck_ratio,
+                self.merge_distance_px, self.minimum_bridge_intensity_fraction)
 
     def __eq__(self, other):
         if not isinstance(other, RefineAction):
@@ -189,10 +215,15 @@ class RefineAction:
 
     def to_dict(self) -> dict:
         """The action in segment.refine_objects' JSON spelling."""
-        return {"select": self.select,
-                "operations": [{"name": name, "parameters": dict(parameters)} for name, parameters in self.operations],
-                "minimumPieceAreaPx": self.minimum_piece_area_px,
-                "maximumNeckRatio": self.maximum_neck_ratio}
+        action = {"select": self.select,
+                  "operations": [{"name": name, "parameters": dict(parameters)} for name, parameters in self.operations],
+                  "minimumPieceAreaPx": self.minimum_piece_area_px,
+                  "maximumNeckRatio": self.maximum_neck_ratio}
+        if self.merge_distance_px is not None:
+            action["mergeDistancePx"] = self.merge_distance_px
+        if self.minimum_bridge_intensity_fraction > 0.0:
+            action["minimumBridgeIntensityFraction"] = self.minimum_bridge_intensity_fraction
+        return action
 
 
 def _refuse_python_operations_in(text):

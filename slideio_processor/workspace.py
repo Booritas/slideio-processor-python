@@ -72,6 +72,8 @@ class StageRunResult:
     kept_whole_objects those left whole (their pieces absorbed into one, or the neck test
     refusing the split), oversize_objects the objects larger than maximumObjectSizePx, kept
     or left out as oversizeObjects says. Each is 0 for a stage without such an operation.
+    merged_objects counts the objects merging took away, the sum over merged groups of the
+    members less one; 0 for a stage without a merging action.
     The last three come from an import stage: objects_imported the objects the file gave,
     labels_registered the labels a Permissive import added to the vocabulary,
     features_skipped the GeoJSON features without a supported geometry or, for a label mask,
@@ -89,6 +91,7 @@ class StageRunResult:
     removed_objects: int
     kept_whole_objects: int
     oversize_objects: int
+    merged_objects: int
     objects_imported: int
     labels_registered: int
     features_skipped: int

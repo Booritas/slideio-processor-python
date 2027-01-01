@@ -566,7 +566,7 @@ def test_override_reaches_csv(blob_slide, tmp_path):
 
 
 _COUNTS = ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects",
-           "objects_imported", "labels_registered", "features_skipped", "objects_annotated",
+           "merged_objects", "objects_imported", "labels_registered", "features_skipped", "objects_annotated",
            "objects_skipped")
 
 

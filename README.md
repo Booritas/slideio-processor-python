@@ -383,7 +383,7 @@ ws.declare_stage(StageDefinition(
         "clumps": (ObjectQuery(layer="raw", at_least={"area": 650.0}), anchor)},
     restrict_to_layer="raw", writes_layers=("refined",)))
 result = ws.run_stage("refined")
-print(result.removed_objects, result.kept_whole_objects, result.oversize_objects)
+print(result.removed_objects, result.kept_whole_objects, result.oversize_objects, result.merged_objects)
 ```
 
 - **Selections.** An entry of `reads_layers_as_raster` takes an `ObjectQuery` in place of a
@@ -398,12 +398,20 @@ print(result.removed_objects, result.kept_whole_objects, result.oversize_objects
   object whole unless it is that much narrower at the cut than its narrowest piece. Pass the
   actions as a list to `PipelineSpec.add(..., actions=[...])`; an empty list, or leaving
   `actions` out, means none. Python operations cannot be part of a chain.
+- **Merging.** With `merge_distance_px` set, the objects an action owns that lie within that
+  distance of each other (the Manhattan gap in analysis-level pixels; 0 merges touching
+  objects) become one object before its chain runs. `minimum_bridge_intensity_fraction` above
+  0 also asks the first plane along the straight path between two objects to be at least that
+  fraction of the neighbouring object pixels, and needs a distance of at least 1. An action
+  with a distance and no operations keeps each merged group whole instead of removing it.
+  `merged_objects` counts the objects merging took away.
 - **Measurements to select on.** `PlaneMean` (a measurement kind a segmenter records when
   `measurements` names it) stores `plane.<i>.mean`, the mean of each input plane under the
   object, so a raw stage can record what a later selection bounds.
 - **Counts.** `StageRunResult` and `SlideRun`'s `StageResult` report `removed_objects`,
   `kept_whole_objects` (split refused, or pieces absorbed into one), `oversize_objects`
-  (larger than `maximumObjectSizePx`; `oversizeObjects` keeps, drops or fails on them) and
+  (larger than `maximumObjectSizePx`; `oversizeObjects` keeps, drops or fails on them),
+  `merged_objects` (taken away by merging) and
   `dropped_pixels` (`segment.watershed` with `unreachedForeground="Drop"`).
 - **Pipeline files.** A query is stored with the stage, so `PipelineFile.from_workspace` and
   `SlideRun` select the same objects on another run. `SlideRun` declares every stage of the

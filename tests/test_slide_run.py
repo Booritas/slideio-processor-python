@@ -331,7 +331,7 @@ def test_stage_result_has_the_counts(blob_slide, three_stage_json, tmp_path):
     result = _run(blob_slide, tmp_path, three_stage_json).run()
     for stage in result.stages:
         for field in ("dropped_pixels", "removed_objects", "kept_whole_objects", "oversize_objects",
-                      "objects_imported", "labels_registered", "features_skipped", "objects_annotated",
+                      "merged_objects", "objects_imported", "labels_registered", "features_skipped", "objects_annotated",
                       "objects_skipped"):
             assert getattr(stage, field) == 0
             assert type(getattr(stage, field)) is int

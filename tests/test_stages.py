@@ -501,7 +501,7 @@ def test_stage_info_outcome_and_counters(nuclei_workspace):
     assert info.counters["objectsWritten"] == 9
     assert list(info.counters) == ["objectsWritten", "edgesAsserted", "derivedEdges", "truncatedObjects",
                                    "droppedPixels", "removedObjects", "keptWholeObjects", "oversizeObjects",
-                                   "objectsImported", "labelsRegistered", "featuresSkipped",
+                                   "mergedObjects", "objectsImported", "labelsRegistered", "featuresSkipped",
                                    "objectsAnnotated", "objectsSkipped"]
 
 

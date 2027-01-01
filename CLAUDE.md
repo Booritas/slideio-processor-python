@@ -119,9 +119,10 @@ the library's `writeExport`, the function `SlideRun`'s exports use), `src/progre
   `src/queries.hpp/.cpp`, shared by `src/objects.cpp` and `_declare_stage` in `src/stages.cpp`,
   which converts its entries with the GIL held and releases it for the library calls.
   `StageRunResult` and `StageResult` carry `dropped_pixels`, `removed_objects`,
-  `kept_whole_objects`, `oversize_objects` after `truncated_objects`. `RefineAction`
-  (`stages.py`) spells one `segment.refine_objects` action; `PipelineSpec.add` stores a list of
-  them as JSON text. It refuses Python operations, by class or by a name in
+  `kept_whole_objects`, `oversize_objects`, `merged_objects` after `truncated_objects`.
+  `RefineAction` (`stages.py`) spells one `segment.refine_objects` action, its
+  `merge_distance_px` and `minimum_bridge_intensity_fraction` spelled only when set;
+  `PipelineSpec.add` stores a list of them as JSON text. It refuses Python operations, by class or by a name in
   `operation._python_operation_names` (filled by `Operation.__init_subclass__`). Tests:
   `tests/test_refine_objects.py`.
 - Object stages: `StageDefinition(selects_objects=ObjectQuery, object_rule=ObjectRule)`, no

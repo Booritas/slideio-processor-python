@@ -265,6 +265,7 @@ struct StageRunRow {
     int64_t removedObjects = 0;
     int64_t keptWholeObjects = 0;
     int64_t oversizeObjects = 0;
+    int64_t mergedObjects = 0;
     int64_t objectsImported = 0;
     int64_t labelsRegistered = 0;
     int64_t featuresSkipped = 0;
@@ -275,7 +276,7 @@ struct StageRunRow {
 // Runs a stage with the GIL released for the whole library run (the name lookup and the
 // runner's construction included: both read the workspace). Returns (name, rerun,
 // objects_written, edges_asserted, truncated_objects, dropped_pixels, removed_objects,
-// kept_whole_objects, oversize_objects, objects_imported, labels_registered,
+// kept_whole_objects, oversize_objects, merged_objects, objects_imported, labels_registered,
 // features_skipped, objects_annotated, objects_skipped).
 py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::object& progress,
                    sp::CancellationSource& source) {
@@ -301,6 +302,7 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
             row.removedObjects = runner.removedObjects();
             row.keptWholeObjects = runner.keptWholeObjects();
             row.oversizeObjects = runner.oversizeObjects();
+            row.mergedObjects = runner.mergedObjects();
             row.objectsImported = runner.objectsImported();
             row.labelsRegistered = runner.labelsRegistered();
             row.featuresSkipped = runner.featuresSkipped();
@@ -318,7 +320,7 @@ py::tuple runStage(sp::Workspace& workspace, const std::string& name, const py::
     if (failure) std::rethrow_exception(failure);
     return py::make_tuple(row.name, row.rerun, row.objectsWritten, row.edgesAsserted, row.truncatedObjects,
                           row.droppedPixels, row.removedObjects, row.keptWholeObjects, row.oversizeObjects,
-                          row.objectsImported, row.labelsRegistered, row.featuresSkipped,
+                          row.mergedObjects, row.objectsImported, row.labelsRegistered, row.featuresSkipped,
                           row.objectsAnnotated, row.objectsSkipped);
 }
 
