@@ -14,7 +14,7 @@
 
 - Interpreter `C:/Users/Stanislav/anaconda3/envs/processor/python.exe` (call it `PY`). Wheel: `./build.sh --python "$PY" --skip-deps` from the repository root in Git Bash (minutes), then `"$PY" -m pip install --force-reinstall --no-deps dist/*.whl`. Tests run from `D:/Projects/slideio/sp-pytest-run`: `"$PY" -m pytest D:/Projects/slideio/slideio-processor-python/tests -q -p no:cacheprovider` (full suite 839 passed, 1 skipped after this plan); a single file by path. One build or test process at a time.
 - Commit by explicit paths on the branch `feat/texture-planes-bindings` (from main 9a7d2f1). Never stage the untracked `scripts/mrs_ex1.sh`, `scripts/mrs_ex2.sh`, `scripts/nucs_ex1.sh`..`scripts/nucs_ex4.sh`, `scripts/tissue_ex1.sh`..`scripts/tissue_ex3.sh`, `scripts/tissue_svs_small.sh`. Never `git add -A`.
-- The library's facts (from `extern/slideio-processor/docs/algorithms/texture-planes.md` after the pin bump): default `features` `"haralick.contrast,haralick.inverseDifferenceMoment,haralick.angularSecondMoment,haralick.entropy,entropy,localStdDev"`; planes come in canonical order, so the default six are angular second moment, contrast, inverse difference moment, Haralick entropy, entropy, local standard deviation, and a flat window reads (1, 0, 1, 0, 0, 0); `levels` 8, `distancesPx` "1", `windowPx` 15; float input without `rangeMin`/`rangeMax` is refused at the first tile with the message `pixel.texture: Float32 input needs the parameters 'rangeMin' and 'rangeMax'`; the full set is 13·D + 12 planes with the words `haralick` and `lbp`.
+- The library's facts (from `extern/slideio-processor/docs/algorithms/texture-planes.md` after the pin bump): default `features` `"haralick.contrast,haralick.inverseDifferenceMoment,haralick.angularSecondMoment,haralick.entropy,entropy,localStdDev"`; planes come in canonical order, so the default six are angular second moment, contrast, inverse difference moment, Haralick entropy, entropy, local standard deviation, and a flat window reads (1, 0, 1, 0, 0, 0); `levels` 8, `distancesPx` "1", `windowPx` 15; float input without `rangeMin`/`rangeMax` is refused at the first tile with the message `pixel.texture: Float32 input needs the parameters 'rangeMin' and 'rangeMax'`; the words `haralick`/`lbp` select all thirteen statistics and all ten bins, so `haralick,lbp` is 13·D + 10 planes; the full set of 13·D + 12 needs `haralick,lbp,entropy,localStdDev`.
 - The nuclei fixture slide (`tests/conftest.py`): 600×600 RGB, white background, nine dark discs of radius 40 centred at (100 + 200i, 100 + 200j).
 
 ## Review Focus
@@ -22,7 +22,7 @@
 - A raster declared with the wrong plane count (say 1) for a six-plane stage: the library refuses at the run; the README says to match the count (no test; the library's stage tests cover it).
 - A float input without a range: refused at the run, not at declaration (Task 2 tests it).
 - `read_raster` of a six-plane raster returns `(6, rows, cols)`, not `(rows, cols)` (Task 2 asserts the shape).
-- The stage test must read a background pixel at least windowPx/2 + 1 = 8 pixels from every disc, and the edge pixel's window must hold both dark and white samples (Task 2's pixels: (200, 200) is 60 px from the nearest disc edge; (140, 100) is the last dark column of the first disc's row).
+- The stage test must read a background pixel at least windowPx/2 + 1 = 8 pixels from every disc, and the edge pixel's window must hold both dark and white samples (Task 2's pixels: (200, 200) is about 101 px from the nearest disc edge; (140, 100) is the last dark column of the first disc's row).
 - The README order of the default planes matches the library's canonical order, not the order of the `features` words (Task 3).
 
 ---
@@ -112,7 +112,7 @@ def test_texture_planes_are_stored_and_read_back(nuclei_workspace):
     block = ws.read_raster("texture")
     assert block.samples.shape == (6, 600, 600) and block.samples.dtype == numpy.float32
     # The default six planes in canonical order: angular second moment, contrast, inverse difference
-    # moment, Haralick entropy, entropy, local standard deviation. (200, 200) is 60 px from the
+    # moment, Haralick entropy, entropy, local standard deviation. (200, 200) is about 101 px from the
     # nearest disc edge, so its 15-px window is flat white.
     assert block.samples[:, 200, 200].tolist() == [1.0, 0.0, 1.0, 0.0, 0.0, 0.0]
     # (140, 100): the last dark column of the first disc's centre row; the window holds both tones.

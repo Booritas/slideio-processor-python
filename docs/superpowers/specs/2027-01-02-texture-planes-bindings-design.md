@@ -38,7 +38,7 @@ compares against the registry, so a thirty-eighth operation breaks nothing. `mea
    (Rgb → Grey) then `pixel.texture` with `rangeMin=0`, `rangeMax=255` (the conversion writes
    Float32, which has no default range) and otherwise defaults, `writes_raster="texture"`; run
    it; `read_raster("texture")` returns `(6, 600, 600)` float32. Figures: at a background pixel
-   far from every disc, say (200, 200) (60 px from the nearest disc edge; window 15), the six
+   far from every disc, say (200, 200) (about 101 px from the nearest disc edge; window 15), the six
    planes read exactly `(1, 0, 1, 0, 0, 0)` (angular second moment, contrast, inverse
    difference moment, Haralick entropy, entropy, local standard deviation); at the right edge of
    the first disc, (140, 100), `contrast > 0` and `localStdDev > 0`. A stage with
@@ -46,8 +46,9 @@ compares against the registry, so a thirty-eighth operation breaks nothing. `mea
    message naming Float32, `rangeMin` and `rangeMax` (the library refuses at the first tile).
 4. `README.md`: a bullet after the "Texture" one: `pixel.texture` writes texture planes into the
    stage's raster (one plane per word of `features`, in the library's canonical order; declare
-   the raster with that many planes, `float32`); the default six; `haralick`/`lbp` words for the
-   full set of 13·D + 12; quantisation over `rangeMin`/`rangeMax`, required after
+   the raster with that many planes, `float32`); the default six; the words
+   `haralick`/`lbp` for all thirteen statistics and all ten bins (`haralick,lbp` is 13·D + 10
+   planes; the full set of 13·D + 12 needs `haralick,lbp,entropy,localStdDev`); quantisation over `rangeMin`/`rangeMax`, required after
    `pixel.colour_convert` or on any float input; the page's pointer.
 
 Non-goals: a typed helper; an example script; NumPy-level agreement tests (the library's
