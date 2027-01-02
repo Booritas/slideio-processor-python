@@ -596,3 +596,18 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   recognised. The figures are asserted on the existing objects, so read them with
   `asserted_by=<stage>` (see "Asserted values" above). The library's `docs/algorithms/texture.md`
   has the formulas and limits.
+- **Texture planes.** `pixel.texture` turns one grey plane into planes of texture figures, one
+  value at every pixel of the analysis level, and needs no objects. The stage names a raster in
+  `writes_raster`, declared with one plane per plane that `features` selects, as in
+  `ws.declare_raster("texture", "float32", planes=6)` for the default (a `float64` input gives
+  `float64` planes). The default `features` are
+  `haralick.contrast,haralick.inverseDifferenceMoment,haralick.angularSecondMoment,haralick.entropy,entropy,localStdDev`.
+  The planes come in the library's canonical order, not the order of the words, so the default six
+  are angular second moment, contrast, inverse difference moment, Haralick entropy, entropy and
+  local standard deviation. The words `haralick` (13 statistics per distance in `distancesPx`) and
+  `lbp` (10 bins) select whole families; `haralick,lbp,entropy,localStdDev` gives all 13·D + 12
+  planes for D distances. The window is `windowPx` (default 15, odd) and clips at the level edge.
+  Grey levels (`levels`, default 8) are quantised over `rangeMin`..`rangeMax`. Integer inputs
+  default to their type range and float input must give both, so a stage after
+  `pixel.colour_convert` (which writes `float32`) sets `rangeMin=0, rangeMax=255`. The library's
+  `docs/algorithms/texture-planes.md` has the formulas, plane order and limits.
