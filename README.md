@@ -582,11 +582,17 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   - `intensity.<c>.integrated`, where `c` is the input plane index in the chain;
   - `plane.<i>.integrated`, for each input plane `i`, only when `PlaneMean` is named as well;
   - `<compartment>.plane.<i>.integrated`, from `segment.expand_cells`.
-- **Texture.** `measure.texture` measures texture under the objects of another layer, bound as an
-  `OBJECT_ANCHOR` raster under the chain binding its `objects` parameter names, the stage annotating
-  that layer: `texture.<p>.haralick.<d>.<stat>` (thirteen Haralick statistics per offset distance in
+- **Texture.** `measure.texture` measures texture under the objects of another layer. The stage
+  binds that layer with `reads_layers_as_raster={"objects": (layer,
+  LayerRasterContent.OBJECT_ANCHOR)}`, where the key is whatever the operation's `objects` parameter
+  names, and lists it in `annotates_layers=(layer,)`. The figures are
+  `texture.<p>.haralick.<d>.<stat>` (thirteen Haralick statistics per offset distance in
   `distancesPx`, the four directions averaged), `texture.<p>.lbp.<0..9>` (the rotation-invariant
   uniform pattern histogram), `texture.<p>.entropy` and `texture.<p>.localStdDev` (window
   `windowPx`), each after the `prefix`. Grey levels (`levels`, default 8) are quantised per object
   over its own range unless `rangeMin` and `rangeMax` are given. `features` selects the families.
-  The library's `docs/algorithms/texture.md` has the formulas.
+  `maximumObjectSizePx` (default 256, in pixels of the analysis level) must cover the largest
+  object; a larger one is skipped and counted as truncated, though not every larger one is
+  recognised. The figures are asserted on the existing objects, so read them with
+  `asserted_by=<stage>` (see "Asserted values" above). The library's `docs/algorithms/texture.md`
+  has the formulas and limits.
