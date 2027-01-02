@@ -582,3 +582,11 @@ print(scores["cells"], scores.get("positivity"), scores.get("hScore"), scores.ge
   - `intensity.<c>.integrated`, where `c` is the input plane index in the chain;
   - `plane.<i>.integrated`, for each input plane `i`, only when `PlaneMean` is named as well;
   - `<compartment>.plane.<i>.integrated`, from `segment.expand_cells`.
+- **Texture.** `measure.texture` measures texture under the objects of another layer, bound as an
+  `OBJECT_ANCHOR` raster under the chain binding its `objects` parameter names, the stage annotating
+  that layer: `texture.<p>.haralick.<d>.<stat>` (thirteen Haralick statistics per offset distance in
+  `distancesPx`, the four directions averaged), `texture.<p>.lbp.<0..9>` (the rotation-invariant
+  uniform pattern histogram), `texture.<p>.entropy` and `texture.<p>.localStdDev` (window
+  `windowPx`), each after the `prefix`. Grey levels (`levels`, default 8) are quantised per object
+  over its own range unless `rangeMin` and `rangeMax` are given. `features` selects the families.
+  The library's `docs/algorithms/texture.md` has the formulas.
