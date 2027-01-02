@@ -5,8 +5,7 @@ nuclei_workspace holds nine uniform dark discs of radius 40 in layer "nuclei".""
 import numpy
 import pytest
 
-from slideio_processor import (LayerRasterContent, PipelineSpec, StageDefinition, StageError,
-                               UnsupportedDataTypeError)
+from slideio_processor import (LayerRasterContent, PipelineSpec, StageDefinition, StageError)
 
 
 def _texture_stage():
@@ -64,5 +63,5 @@ def test_texture_planes_need_a_range_on_grey_input(nuclei_workspace):
     ws = nuclei_workspace
     ws.declare_raster("texture", "float32", planes=6)
     ws.declare_stage(_planes_stage(with_range=False))
-    with pytest.raises((UnsupportedDataTypeError, StageError), match="Float32.*rangeMin.*rangeMax"):
+    with pytest.raises(StageError, match="Float32.*rangeMin.*rangeMax"):
         ws.run_stage("planes")
