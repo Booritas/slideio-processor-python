@@ -45,8 +45,9 @@ compares against the registry, so a thirty-eighth operation breaks nothing. `mea
    `pixel.texture` after the grey conversion but without a range is refused at run with a
    message naming Float32, `rangeMin` and `rangeMax` (the library refuses at the first tile).
 4. `README.md`: a bullet after the "Texture" one: `pixel.texture` writes texture planes into the
-   stage's raster (one plane per word of `features`, in the library's canonical order; declare
-   the raster with that many planes, `float32`); the default six; the words
+   stage's raster (as many planes as `features` selects — `haralick` and `lbp` select whole
+   families — in the library's canonical order; declare the raster with that many planes,
+   `float32`); the default six; the words
    `haralick`/`lbp` for all thirteen statistics and all ten bins (`haralick,lbp` is 13·D + 10
    planes; the full set of 13·D + 12 needs `haralick,lbp,entropy,localStdDev`); quantisation over `rangeMin`/`rangeMax`, required after
    `pixel.colour_convert` or on any float input; the page's pointer.
