@@ -120,6 +120,20 @@ def test_describe_the_texture_operation():
     assert "measure.texture" in registered_operations()
 
 
+def test_describe_the_texture_planes_operation():
+    entry = describe("pixel.texture")
+    assert entry["kind"] == describe("pixel.gaussian_blur")["kind"]
+    properties = entry["parameters"]["properties"]
+    assert list(properties) == ["features", "levels", "rangeMin", "rangeMax", "distancesPx", "windowPx"]
+    assert properties["features"]["default"] == ("haralick.contrast,haralick.inverseDifferenceMoment,"
+                                                 "haralick.angularSecondMoment,haralick.entropy,entropy,localStdDev")
+    assert properties["levels"]["default"] == 8
+    assert properties["distancesPx"]["default"] == "1"
+    assert properties["windowPx"]["default"] == 15
+    assert "default" not in properties["rangeMin"] and "default" not in properties["rangeMax"]
+    assert "pixel.texture" in registered_operations()
+
+
 def test_overlap_rule_to_dict():
     assert ObjectRule.overlap("annotations").to_dict() == {
         "name": "object.overlap",
