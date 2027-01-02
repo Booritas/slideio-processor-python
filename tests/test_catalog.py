@@ -104,6 +104,22 @@ def test_describe_the_overlap_rule():
                                                       "prefix", "minimumIoU", "assignParent"}
 
 
+def test_describe_the_texture_operation():
+    entry = describe("measure.texture")
+    assert entry["kind"] == describe("measure.intensity")["kind"]
+    properties = entry["parameters"]["properties"]
+    assert list(properties) == ["objects", "features", "levels", "rangeMin", "rangeMax", "distancesPx",
+                                "windowPx", "maximumObjectSizePx", "prefix"]
+    assert properties["features"]["default"] == "Haralick,LocalBinaryPatterns,Entropy,LocalStdDev"
+    assert properties["levels"]["default"] == 8
+    assert properties["distancesPx"]["default"] == "1"
+    assert properties["windowPx"]["default"] == 5
+    assert properties["maximumObjectSizePx"]["default"] == 256
+    assert properties["prefix"]["default"] == ""
+    assert "default" not in properties["rangeMin"] and "default" not in properties["rangeMax"]
+    assert "measure.texture" in registered_operations()
+
+
 def test_overlap_rule_to_dict():
     assert ObjectRule.overlap("annotations").to_dict() == {
         "name": "object.overlap",
